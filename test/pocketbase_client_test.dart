@@ -309,4 +309,82 @@ void main() {
       );
     });
   });
+
+  group('session', () {
+    test('an auth request attaches the session token', () async {
+      final requests = <http.Request>[];
+      final client = _client(
+        requests,
+        (request) async =>
+            _json(request, <String, dynamic>{'items': <dynamic>[]}),
+      );
+      client.setSession(
+        const PocketBaseSession(token: 'jwt-1', userId: 'rec-1'),
+      );
+
+      await client.send(
+        'GET',
+        'collections/iwatched_media_items/records',
+        auth: true,
+      );
+
+      expect(client.session?.token, 'jwt-1');
+      expect(client.token, 'jwt-1');
+      expect(client.userId, 'rec-1');
+      expect(requests.single.headers['Authorization'], 'jwt-1');
+    });
+
+    test('an auth request without a session fails with a 401', () async {
+      final requests = <http.Request>[];
+      final client = _client(
+        requests,
+        (request) async => _json(request, <String, dynamic>{}),
+      );
+
+      await expectLater(
+        client.send(
+          'GET',
+          'collections/iwatched_media_items/records',
+          auth: true,
+        ),
+        throwsA(
+          isA<PocketBaseException>()
+              .having((e) => e.statusCode, 'statusCode', 401)
+              .having((e) => e.isUnauthorized, 'isUnauthorized', isTrue),
+        ),
+      );
+      expect(requests, isEmpty);
+    });
+
+    test('a plain request never sends a token', () async {
+      final requests = <http.Request>[];
+      final client = _client(
+        requests,
+        (request) async => _json(request, <String, dynamic>{'otpId': 'otp-1'}),
+      );
+      client.setSession(
+        const PocketBaseSession(token: 'jwt-1', userId: 'rec-1'),
+      );
+
+      await client.requestOtp('daniel@example.com');
+
+      expect(requests.single.headers.containsKey('Authorization'), isFalse);
+    });
+
+    test('setSession(null) signs the client out', () {
+      final client = _client(
+        <http.Request>[],
+        (request) async => _json(request, <String, dynamic>{}),
+      );
+      client.setSession(
+        const PocketBaseSession(token: 'jwt-1', userId: 'rec-1'),
+      );
+
+      client.setSession(null);
+
+      expect(client.session, isNull);
+      expect(client.token, isNull);
+      expect(client.userId, isNull);
+    });
+  });
 }

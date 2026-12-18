@@ -4,7 +4,7 @@ import 'package:media_tracker/models/episode.dart';
 import 'package:media_tracker/models/media_item.dart';
 import 'package:media_tracker/models/reading_log_entry.dart';
 import 'package:media_tracker/repositories/media_repository.dart';
-import 'package:supabase_flutter/supabase_flutter.dart';
+import 'package:media_tracker/services/pocketbase_client.dart';
 
 Map<String, dynamic> _bookRow() => <String, dynamic>{
   'id': '11111111-1111-1111-1111-111111111111',
@@ -226,27 +226,157 @@ void main() {
   });
 
   group('error helpers', () {
-    test('describePostgrestError explains a missing schema', () {
-      final message = describePostgrestError(
-        const PostgrestException(
-          message: "Could not find the table 'public.media_items'",
-          code: 'PGRST205',
+    test('describePocketBaseError explains an auth failure', () {
+      final message = describePocketBaseError(
+        const PocketBaseException(
+          401,
+          'The request requires valid record '
+          'authorization.',
         ),
         fallback: 'Could not load your library.',
       );
 
-      expect(message, contains('schema'));
-      expect(message, contains('0001_init.sql'));
+      expect(message, contains('signing in again'));
     });
 
-    test('describePostgrestError falls back to the generic message', () {
-      final message = describePostgrestError(
-        const PostgrestException(message: 'boom', code: 'XX000'),
+    test('describePocketBaseError maps a unique violation to a duplicate', () {
+      final message = describePocketBaseError(
+        const PocketBaseException(
+          400,
+          'Failed to create record.',
+          data: <String, dynamic>{
+            'external_id': <String, dynamic>{
+              'code': 'validation_not_unique',
+              'message': 'Value must be unique.',
+            },
+          },
+        ),
+        fallback: 'Could not add the item.',
+      );
+
+      expect(message, contains('already in your library'));
+    });
+
+    test('describePocketBaseError falls back to the generic message', () {
+      final message = describePocketBaseError(
+        const PocketBaseException(500, 'boom'),
         fallback: 'Could not load your library.',
       );
 
       expect(message, contains('Could not load your library.'));
       expect(message, contains('boom'));
+    });
+  });
+
+  group('PocketBase normalization', () {
+    test('empty numbers and texts of a media item become null', () {
+      final row = normalizeMediaItemRow(<String, dynamic>{
+        'id': 'item-1',
+        'user_id': 'user-1',
+        'kind': 'movie',
+        'title': 'Inception',
+        'original_title': '',
+        'release_year': 0,
+        'overview': '',
+        'poster_url': '',
+        'external_source': '',
+        'external_id': '',
+        'authors': <dynamic>[],
+        'total_pages': 0,
+        'isbn': '',
+        'total_seasons': 0,
+        'total_episodes': 0,
+        'runtime': 0,
+        'status': 'planned',
+        'progress_percent': 0,
+        'progress_current': 0,
+        'started_at': '',
+        'completed_at': '',
+        'created_at': '2026-01-01 00:00:00.000Z',
+      });
+
+      final item = MediaItem.fromMap(row);
+      expect(item.kind, MediaKind.movie);
+      expect(item.title, 'Inception');
+      expect(item.status, MediaStatus.planned);
+      expect(item.originalTitle, isNull);
+      expect(item.releaseYear, isNull);
+      expect(item.overview, isNull);
+      expect(item.posterUrl, isNull);
+      expect(item.externalSource, isNull);
+      expect(item.externalId, isNull);
+      expect(item.authors, isEmpty);
+      expect(item.totalPages, isNull);
+      expect(item.isbn, isNull);
+      expect(item.totalSeasons, isNull);
+      expect(item.totalEpisodes, isNull);
+      expect(item.runtime, isNull);
+      expect(item.progressPercent, isNull);
+      expect(item.progressCurrent, isNull);
+      expect(item.startedAt, isNull);
+      expect(item.completedAt, isNull);
+      expect(item.createdAt, isNotNull);
+    });
+
+    test('non-zero values of a media item are kept', () {
+      final row = normalizeMediaItemRow(<String, dynamic>{
+        'kind': 'book',
+        'title': 'Dune',
+        'release_year': 1965,
+        'progress_percent': 42,
+        'authors': <dynamic>['Frank Herbert'],
+      });
+
+      final item = MediaItem.fromMap(row);
+      expect(item.releaseYear, 1965);
+      expect(item.progressPercent, 42);
+      expect(item.authors, <String>['Frank Herbert']);
+    });
+
+    test('empty numbers and texts of an episode become null', () {
+      final row = normalizeEpisodeRow(<String, dynamic>{
+        'id': 'ep-1',
+        'media_item_id': 'item-1',
+        'season_number': 1,
+        'episode_number': 0,
+        'name': '',
+        'overview': '',
+        'air_date': '',
+        'still_url': '',
+        'runtime': 0,
+        'watched': false,
+        'watched_at': '',
+        'created_at': '2026-01-01 00:00:00.000Z',
+      });
+
+      final episode = Episode.fromMap(row);
+      expect(episode.seasonNumber, 1);
+      // The identity numbers are never nulled.
+      expect(episode.episodeNumber, 0);
+      expect(episode.name, isNull);
+      expect(episode.overview, isNull);
+      expect(episode.airDate, isNull);
+      expect(episode.stillUrl, isNull);
+      expect(episode.runtime, isNull);
+      expect(episode.watched, isFalse);
+      expect(episode.watchedAt, isNull);
+    });
+
+    test('a reading-log row keeps pages 0 and clears an empty logged_at', () {
+      final entry = ReadingLogEntry.fromMap(
+        normalizeReadingLogRow(<String, dynamic>{
+          'id': 'log-1',
+          'user_id': 'user-1',
+          'media_item_id': 'item-1',
+          'pages': 0,
+          'logged_at': '',
+          'created_at': '2026-01-01 00:00:00.000Z',
+        }),
+      );
+
+      expect(entry.pages, 0);
+      expect(entry.loggedAt, isNull);
+      expect(entry.userId, 'user-1');
     });
   });
 }

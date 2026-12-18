@@ -1,9 +1,8 @@
 /// Compile-time configuration for the app.
 ///
 /// All values below are **public by design** — they ship inside the compiled
-/// web bundle. The Supabase *publishable* key only grants what Row Level
-/// Security explicitly allows (here: nothing, until the user is signed in).
-/// **Never** put an `sb_secret_...` / service-role key here.
+/// web bundle. The PocketBase API rules only grant what the signed-in user is
+/// allowed to see; **never** put an admin / superuser credential here.
 ///
 /// Override at build time, e.g. for a staging backend:
 /// ```
@@ -13,32 +12,13 @@
 class AppConfig {
   const AppConfig._();
 
-  /// PocketBase backend URL (auth in Phase A, data in Phase B).
+  /// PocketBase backend URL (auth and data).
   ///
   /// Override at build time with `--dart-define=POCKETBASE_URL=...` (e.g. the
   /// LAN address `http://192.168.2.10:8090`).
   static const String pocketbaseUrl = String.fromEnvironment(
     'POCKETBASE_URL',
     defaultValue: 'https://backend.lemmy.homes',
-  );
-
-  /// Supabase project URL.
-  ///
-  /// Still needed while the data layer (`MediaRepository`) runs on Supabase —
-  /// removed once the migration to PocketBase is complete (Phase B). Use
-  /// `--dart-define=SUPABASE_URL=...` to point at a staging project.
-  static const String supabaseUrl = String.fromEnvironment(
-    'SUPABASE_URL',
-    defaultValue: 'https://vqpkejsxfvaovhdomllw.supabase.co',
-  );
-
-  /// Supabase publishable (a.k.a. legacy "anon") key.
-  ///
-  /// Because the earlier auth flow ran on Supabase, it was created with the
-  /// URL above. Removed together with [supabaseUrl] in Phase B.
-  static const String supabaseAnonKey = String.fromEnvironment(
-    'SUPABASE_ANON_KEY',
-    defaultValue: 'sb_publishable_p9YcGjG1CJOxSI_YejdsaQ_xQU8E8je',
   );
 
   /// TMDB **Read Access Token** (v4, `Authorization: Bearer …`).

@@ -4,7 +4,6 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'package:media_tracker/l10n/app_language.dart';
 import 'package:media_tracker/models/episode.dart';
@@ -16,6 +15,8 @@ import 'package:media_tracker/providers/series_rules.dart';
 import 'package:media_tracker/providers/settings_provider.dart';
 import 'package:media_tracker/repositories/media_repository.dart';
 import 'package:media_tracker/services/tmdb_client.dart';
+
+import 'pocketbase_test_helpers.dart';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // fakes / helpers
@@ -307,35 +308,8 @@ Map<String, dynamic> _episodeRow({int id = 1, bool watched = false}) =>
       'created_at': '2026-01-01T00:00:00.000Z',
     };
 
-List<Map<String, dynamic>> _requestBodyList(http.Request request) {
-  final decoded = jsonDecode(request.body);
-  if (decoded is List) {
-    return decoded.map((e) => Map<String, dynamic>.from(e as Map)).toList();
-  }
-  return <Map<String, dynamic>>[Map<String, dynamic>.from(decoded as Map)];
-}
-
-Future<void> _recoverSession(SupabaseClient client) {
-  return client.auth.recoverSession(
-    jsonEncode(<String, dynamic>{
-      'access_token': 'access-token',
-      'refresh_token': 'refresh-token',
-      'token_type': 'bearer',
-      'expires_in': 3600,
-      'expires_at':
-          DateTime.now().add(const Duration(hours: 1)).millisecondsSinceEpoch ~/
-          1000,
-      'user': <String, dynamic>{
-        'id': 'user-1',
-        'aud': 'authenticated',
-        'role': 'authenticated',
-        'app_metadata': <String, dynamic>{},
-        'user_metadata': <String, dynamic>{},
-        'created_at': '2026-01-01T00:00:00.000Z',
-      },
-    }),
-  );
-}
+Map<String, dynamic> _requestBody(http.Request request) =>
+    Map<String, dynamic>.from(jsonDecode(request.body) as Map);
 
 // ─────────────────────────────────────────────────────────────────────────────
 // tests
@@ -579,88 +553,161 @@ void main() {
   });
 
   group('MediaRepository episodes', () {
-    Future<MediaRepository> repository(List<http.Request> requests) async {
-      final client = SupabaseClient(
-        'https://example.supabase.co',
-        'public-anon-key',
-        httpClient: MockClient((request) async {
-          requests.add(request);
-          // `.single()` requests an object; list selects get an array.
-          final wantsObject = (request.headers['accept'] ?? '').contains(
-            'pgrst.object',
-          );
-          final body = wantsObject
-              ? jsonEncode(_episodeRow())
-              : jsonEncode(<Map<String, dynamic>>[_episodeRow()]);
-          return http.Response(
-            body,
-            200,
-            request: request,
-            headers: <String, String>{'content-type': 'application/json'},
-          );
-        }),
-      );
-      await _recoverSession(client);
+    MediaRepository repository(
+      List<http.Request> requests, {
+      List<Map<String, dynamic>> existing = const <Map<String, dynamic>>[],
+    }) {
+      final client = pocketBaseTestClient(requests, (request) async {
+        if (request.method == 'GET') {
+          return jsonResponse(request, pocketBaseList(existing));
+        }
+        if (request.method == 'DELETE') {
+          return http.Response('', 204, request: request);
+        }
+        // POST / PATCH answer with the stored episode, echoing the payload.
+        final body = _requestBody(request);
+        return jsonResponse(request, <String, dynamic>{
+          ..._episodeRow(),
+          ...body,
+          'id': 'ep-1',
+        });
+      });
       return MediaRepository(client);
     }
 
     test('upsertEpisodeMetadata never sends the watch state', () async {
       final requests = <http.Request>[];
-      final repo = await repository(requests);
+      final repo = repository(requests);
 
-      await repo.upsertEpisodeMetadata(_storedEpisodes(2, watched: 1));
+      final stored = await repo.upsertEpisodeMetadata(
+        _storedEpisodes(2, watched: 1),
+      );
 
-      expect(requests, hasLength(1));
-      expect(requests.single.method, 'POST');
-      expect(requests.single.url.path, contains('episodes'));
-      final body = _requestBodyList(requests.single);
-      expect(body, hasLength(2));
-      for (final row in body) {
+      // Every episode is looked up by its unique key first, then POSTed.
+      final lookups = requests.where((r) => r.method == 'GET').toList();
+      expect(lookups, hasLength(2));
+      expect(
+        lookups.first.url.path,
+        '/api/collections/iwatched_episodes/records',
+      );
+      expect(
+        lookups.first.url.queryParameters['filter'],
+        "(media_item_id='series-1' && season_number=1 && episode_number=1)",
+      );
+      final posts = requests.where((r) => r.method == 'POST').toList();
+      expect(posts, hasLength(2));
+      for (final post in posts) {
+        expect(post.url.path, '/api/collections/iwatched_episodes/records');
+        final row = _requestBody(post);
         expect(row.keys.toSet(), kEpisodeMetadataFields.union({'user_id'}));
+        expect(row['user_id'], kTestUserId);
         expect(row.containsKey('watched'), isFalse);
         expect(row.containsKey('watched_at'), isFalse);
       }
+      expect(stored, hasLength(2));
+    });
+
+    test('upsertEpisodeMetadata PATCHes an existing episode', () async {
+      final requests = <http.Request>[];
+      final repo = repository(
+        requests,
+        existing: <Map<String, dynamic>>[_episodeRow()],
+      );
+
+      await repo.upsertEpisodeMetadata(_storedEpisodes(1, watched: 1));
+
+      expect(requests.where((r) => r.method == 'POST'), isEmpty);
+      final patch = requests.singleWhere((r) => r.method == 'PATCH');
+      expect(patch.url.path, '/api/collections/iwatched_episodes/records/ep-1');
+      final body = _requestBody(patch);
+      expect(body.keys.toSet(), kEpisodeMetadataFields);
+      expect(body.containsKey('watched'), isFalse);
+      expect(body.containsKey('watched_at'), isFalse);
+    });
+
+    test('upsertEpisodes sends the watch state along', () async {
+      final requests = <http.Request>[];
+      final repo = repository(requests);
+
+      await repo.upsertEpisodes(_storedEpisodes(1, watched: 1));
+
+      final post = requests.singleWhere((r) => r.method == 'POST');
+      final body = _requestBody(post);
+      expect(body['user_id'], kTestUserId);
+      expect(body['watched'], isTrue);
+      expect(body['watched_at'], isNotNull);
+      expect(body.containsKey('id'), isFalse);
+      expect(body.containsKey('created_at'), isFalse);
     });
 
     test('setWatched stamps and clears watched_at', () async {
       final requests = <http.Request>[];
-      final repo = await repository(requests);
+      final repo = repository(requests);
 
       await repo.setWatched('ep-1', true);
-      final watchedBody = _requestBodyList(requests.last).single;
+      final watchedRequest = requests.last;
+      expect(watchedRequest.method, 'PATCH');
+      expect(
+        watchedRequest.url.path,
+        '/api/collections/iwatched_episodes/records/ep-1',
+      );
+      final watchedBody = _requestBody(watchedRequest);
       expect(watchedBody['watched'], isTrue);
       expect(watchedBody['watched_at'], isNotNull);
 
       await repo.setWatched('ep-1', false);
-      final unwatchedBody = _requestBodyList(requests.last).single;
+      final unwatchedBody = _requestBody(requests.last);
       expect(unwatchedBody['watched'], isFalse);
       expect(unwatchedBody['watched_at'], isNull);
     });
 
     test('markSeasonWatched updates the whole season', () async {
       final requests = <http.Request>[];
-      final repo = await repository(requests);
+      final repo = repository(
+        requests,
+        existing: <Map<String, dynamic>>[
+          _episodeRow(id: 1),
+          _episodeRow(id: 2),
+        ],
+      );
 
-      await repo.markSeasonWatched('item-1', 2);
+      final updated = await repo.markSeasonWatched('item-1', 2);
 
-      final request = requests.single;
-      expect(request.method, 'PATCH');
-      expect(request.url.path, contains('episodes'));
-      expect(request.url.queryParameters['media_item_id'], 'eq.item-1');
-      expect(request.url.queryParameters['season_number'], 'eq.2');
-      final body = _requestBodyList(request).single;
+      final list = requests.first;
+      expect(list.method, 'GET');
+      expect(list.url.path, '/api/collections/iwatched_episodes/records');
+      expect(
+        list.url.queryParameters['filter'],
+        "(media_item_id='item-1' && season_number=2)",
+      );
+      expect(list.url.queryParameters['sort'], 'season_number,episode_number');
+      final patches = requests.where((r) => r.method == 'PATCH').toList();
+      expect(patches, hasLength(2));
+      expect(
+        patches.first.url.path,
+        '/api/collections/iwatched_episodes/records/ep-1',
+      );
+      final body = _requestBody(patches.first);
       expect(body['watched'], isTrue);
       expect(body['watched_at'], isNotNull);
+      expect(updated, hasLength(2));
     });
 
     test('resetSeason clears the watched state of the season', () async {
       final requests = <http.Request>[];
-      final repo = await repository(requests);
+      final repo = repository(
+        requests,
+        existing: <Map<String, dynamic>>[_episodeRow(id: 3)],
+      );
 
       await repo.resetSeason('item-1', 3);
 
-      expect(requests.single.url.queryParameters['season_number'], 'eq.3');
-      expect(_requestBodyList(requests.single).single, <String, dynamic>{
+      expect(
+        requests.first.url.queryParameters['filter'],
+        "(media_item_id='item-1' && season_number=3)",
+      );
+      final patch = requests.singleWhere((r) => r.method == 'PATCH');
+      expect(_requestBody(patch), <String, dynamic>{
         'watched': false,
         'watched_at': null,
       });

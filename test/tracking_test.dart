@@ -4,7 +4,6 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'package:media_tracker/l10n/app_language.dart';
 import 'package:media_tracker/models/json_utils.dart';
@@ -15,6 +14,8 @@ import 'package:media_tracker/providers/settings_provider.dart';
 import 'package:media_tracker/providers/tracking_rules.dart';
 import 'package:media_tracker/repositories/media_repository.dart';
 import 'package:media_tracker/services/tmdb_client.dart';
+
+import 'pocketbase_test_helpers.dart';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // fakes / helpers
@@ -144,29 +145,6 @@ MediaItem _book({
   progressCurrent: current,
   completedAt: completedAt,
 );
-
-/// Signs a [SupabaseClient] in without a backend so `currentUser` is set.
-Future<void> _recoverSession(SupabaseClient client) {
-  return client.auth.recoverSession(
-    jsonEncode(<String, dynamic>{
-      'access_token': 'access-token',
-      'refresh_token': 'refresh-token',
-      'token_type': 'bearer',
-      'expires_in': 3600,
-      'expires_at':
-          DateTime.now().add(const Duration(hours: 1)).millisecondsSinceEpoch ~/
-          1000,
-      'user': <String, dynamic>{
-        'id': 'user-1',
-        'aud': 'authenticated',
-        'role': 'authenticated',
-        'app_metadata': <String, dynamic>{},
-        'user_metadata': <String, dynamic>{},
-        'created_at': '2026-01-01T00:00:00.000Z',
-      },
-    }),
-  );
-}
 
 Map<String, dynamic> _storedRow() => <String, dynamic>{
   'id': 'item-1',
@@ -522,27 +500,20 @@ void main() {
   group('MediaRepository.updateTracking', () {
     test('PATCHes only the given tracking columns', () async {
       final requests = <http.Request>[];
-      final client = SupabaseClient(
-        'https://example.supabase.co',
-        'public-anon-key',
-        httpClient: MockClient((request) async {
-          requests.add(request);
-          return http.Response(
-            jsonEncode(_storedRow()),
-            200,
-            request: request,
-            headers: <String, String>{'content-type': 'application/json'},
-          );
-        }),
+      final client = pocketBaseTestClient(
+        requests,
+        (request) async => jsonResponse(request, _storedRow()),
       );
-      await _recoverSession(client);
       final repository = MediaRepository(client);
 
       await repository.setStatus('item-1', MediaStatus.completed);
 
       expect(requests, hasLength(1));
       expect(requests.single.method, 'PATCH');
-      expect(requests.single.url.path, contains('media_items'));
+      expect(
+        requests.single.url.path,
+        '/api/collections/iwatched_media_items/records/item-1',
+      );
       final body = _requestBody(requests.single);
       expect(body, <String, dynamic>{'status': 'completed'});
       for (final forbidden in const <String>[
@@ -561,20 +532,10 @@ void main() {
 
     test('clears a timestamp with an explicit null', () async {
       final requests = <http.Request>[];
-      final client = SupabaseClient(
-        'https://example.supabase.co',
-        'public-anon-key',
-        httpClient: MockClient((request) async {
-          requests.add(request);
-          return http.Response(
-            jsonEncode(_storedRow()),
-            200,
-            request: request,
-            headers: <String, String>{'content-type': 'application/json'},
-          );
-        }),
+      final client = pocketBaseTestClient(
+        requests,
+        (request) async => jsonResponse(request, _storedRow()),
       );
-      await _recoverSession(client);
 
       await MediaRepository(client).setStartedAt('item-1', null);
 
@@ -585,20 +546,10 @@ void main() {
 
     test('setTotalPages sends the page count', () async {
       final requests = <http.Request>[];
-      final client = SupabaseClient(
-        'https://example.supabase.co',
-        'public-anon-key',
-        httpClient: MockClient((request) async {
-          requests.add(request);
-          return http.Response(
-            jsonEncode(_storedRow()),
-            200,
-            request: request,
-            headers: <String, String>{'content-type': 'application/json'},
-          );
-        }),
+      final client = pocketBaseTestClient(
+        requests,
+        (request) async => jsonResponse(request, _storedRow()),
       );
-      await _recoverSession(client);
 
       await MediaRepository(client).setTotalPages('item-1', 250);
 
@@ -622,20 +573,10 @@ void main() {
       'insertReadingLog sets user_id and lets the DB generate the id',
       () async {
         final requests = <http.Request>[];
-        final client = SupabaseClient(
-          'https://example.supabase.co',
-          'public-anon-key',
-          httpClient: MockClient((request) async {
-            requests.add(request);
-            return http.Response(
-              jsonEncode(_logRow(pages: -20)),
-              200,
-              request: request,
-              headers: <String, String>{'content-type': 'application/json'},
-            );
-          }),
+        final client = pocketBaseTestClient(
+          requests,
+          (request) async => jsonResponse(request, _logRow(pages: -20)),
         );
-        await _recoverSession(client);
 
         final stored = await MediaRepository(
           client,
@@ -643,7 +584,10 @@ void main() {
 
         expect(requests, hasLength(1));
         expect(requests.single.method, 'POST');
-        expect(requests.single.url.path, contains('reading_log'));
+        expect(
+          requests.single.url.path,
+          '/api/collections/iwatched_reading_log/records',
+        );
         final body = _requestBody(requests.single);
         expect(body, <String, dynamic>{
           'user_id': 'user-1',
@@ -659,100 +603,79 @@ void main() {
       },
     );
 
-    test(
-      'insertReadingLog omits logged_at so the DB default applies',
-      () async {
-        final requests = <http.Request>[];
-        final client = SupabaseClient(
-          'https://example.supabase.co',
-          'public-anon-key',
-          httpClient: MockClient((request) async {
-            requests.add(request);
-            return http.Response(
-              jsonEncode(_logRow()),
-              200,
-              request: request,
-              headers: <String, String>{'content-type': 'application/json'},
-            );
-          }),
-        );
-        await _recoverSession(client);
+    test('insertReadingLog fills the required logged_at with now', () async {
+      final requests = <http.Request>[];
+      final client = pocketBaseTestClient(
+        requests,
+        (request) async => jsonResponse(request, _logRow()),
+      );
 
-        await MediaRepository(
-          client,
-        ).insertReadingLog(mediaItemId: 'item-1', pages: 50);
+      final before = DateTime.now().toUtc();
+      await MediaRepository(
+        client,
+      ).insertReadingLog(mediaItemId: 'item-1', pages: 50);
+      final after = DateTime.now().toUtc();
 
-        final body = _requestBody(requests.single);
-        expect(body.containsKey('logged_at'), isFalse);
-        expect(body['pages'], 50);
-      },
-    );
+      final body = _requestBody(requests.single);
+      // `logged_at` is a required collection field — it is never omitted.
+      final loggedAt = DateTime.parse(body['logged_at'] as String).toUtc();
+      expect(
+        loggedAt.isBefore(before.subtract(const Duration(seconds: 1))),
+        isFalse,
+      );
+      expect(loggedAt.isAfter(after.add(const Duration(seconds: 1))), isFalse);
+      expect(body['pages'], 50);
+      expect(body['user_id'], 'user-1');
+    });
 
     test('fetchReadingLog filters by from and sorts by logged_at', () async {
       final requests = <http.Request>[];
-      final client = SupabaseClient(
-        'https://example.supabase.co',
-        'public-anon-key',
-        httpClient: MockClient((request) async {
-          requests.add(request);
-          return http.Response(
-            jsonEncode(<Map<String, dynamic>>[
-              _logRow(id: 'a', pages: 40, loggedAt: '2026-04-01T00:00:00.000Z'),
-              _logRow(
-                id: 'b',
-                pages: -10,
-                loggedAt: '2026-05-01T00:00:00.000Z',
-              ),
-            ]),
-            200,
-            request: request,
-            headers: <String, String>{'content-type': 'application/json'},
-          );
-        }),
+      final client = pocketBaseTestClient(
+        requests,
+        (request) async => jsonResponse(
+          request,
+          pocketBaseList(<Map<String, dynamic>>[
+            _logRow(id: 'a', pages: 40, loggedAt: '2026-04-01 00:00:00.000Z'),
+            _logRow(id: 'b', pages: -10, loggedAt: '2026-05-01 00:00:00.000Z'),
+          ]),
+        ),
       );
-      await _recoverSession(client);
 
       final entries = await MediaRepository(
         client,
       ).fetchReadingLog(from: DateTime.utc(2026, 1, 1));
 
       expect(requests.single.method, 'GET');
-      expect(requests.single.url.path, contains('reading_log'));
+      expect(
+        requests.single.url.path,
+        '/api/collections/iwatched_reading_log/records',
+      );
       final query = requests.single.url.queryParameters;
-      expect(query['logged_at'], 'gte.2026-01-01T00:00:00.000Z');
-      expect(query['order'], startsWith('logged_at.asc'));
+      expect(query['filter'], "(logged_at>='2026-01-01 00:00:00.000Z')");
+      expect(query['sort'], 'logged_at');
+      expect(query['perPage'], '500');
       expect(entries.map((entry) => entry.id), <String>['a', 'b']);
       expect(entries.map((entry) => entry.pages), <int>[40, -10]);
     });
 
     test('fetchReadingLog without a date does not filter', () async {
       final requests = <http.Request>[];
-      final client = SupabaseClient(
-        'https://example.supabase.co',
-        'public-anon-key',
-        httpClient: MockClient((request) async {
-          requests.add(request);
-          return http.Response(
-            '[]',
-            200,
-            request: request,
-            headers: <String, String>{'content-type': 'application/json'},
-          );
-        }),
+      final client = pocketBaseTestClient(
+        requests,
+        (request) async => jsonResponse(
+          request,
+          pocketBaseList(const <Map<String, dynamic>>[]),
+        ),
       );
-      await _recoverSession(client);
 
       final entries = await MediaRepository(client).fetchReadingLog();
 
       expect(entries, isEmpty);
       expect(
-        requests.single.url.queryParameters.containsKey('logged_at'),
+        requests.single.url.queryParameters.containsKey('filter'),
         isFalse,
       );
-      expect(
-        requests.single.url.queryParameters['order'],
-        startsWith('logged_at.asc'),
-      );
+      expect(requests.single.url.queryParameters['sort'], 'logged_at');
     });
   });
 

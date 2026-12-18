@@ -5,8 +5,12 @@
 /// and translates PocketBase's error format into a [PocketBaseException].
 ///
 /// The auth endpoints target the dedicated `iwatched_users` auth collection
-/// (NOT PocketBase's built-in `users` collection). Phase A only needs auth;
-/// the same client will carry the media requests in Phase B.
+/// (NOT PocketBase's built-in `users` collection).
+///
+/// The client also carries the current [session] in memory: the auth provider
+/// sets it after sign-in / session restore and clears it on sign-out, so the
+/// data layer (which shares the same client instance) can send authenticated
+/// requests and know the signed-in user's id.
 library;
 
 import 'dart:convert';
@@ -79,8 +83,9 @@ class PocketBaseException implements Exception {
 
 /// HTTP client for the PocketBase REST API.
 ///
-/// A single instance can be shared; the auth token is passed per request (see
-/// `token` on [send]) so the client itself stays stateless.
+/// A single instance is shared between auth and data access: the current
+/// [session] lives on the client ([setSession] is called by the auth provider)
+/// and [send] can attach its token automatically (`auth: true`).
 class PocketBaseClient {
   PocketBaseClient({
     String? baseUrl,
@@ -101,6 +106,24 @@ class PocketBaseClient {
   final http.Client _http;
   final Duration _timeout;
   final bool _ownsHttp;
+
+  PocketBaseSession? _session;
+
+  /// The signed-in session (token + user id), or `null` when signed out.
+  ///
+  /// Set by the auth provider via [setSession]; read by the data layer.
+  PocketBaseSession? get session => _session;
+
+  /// The auth token of the current session, or `null` when signed out.
+  String? get token => _session?.token;
+
+  /// Id of the signed-in `iwatched_users` record, or `null` when signed out.
+  String? get userId => _session?.userId;
+
+  /// Replaces the in-memory session; `null` signs the client out.
+  void setSession(PocketBaseSession? session) {
+    _session = session;
+  }
 
   /// Closes the underlying HTTP client when this instance created it.
   void close() {
@@ -126,6 +149,11 @@ class PocketBaseClient {
 
   /// Sends a JSON request and returns the decoded JSON object.
   ///
+  /// With [auth] set, the token of the current [session] is sent as
+  /// `Authorization` header; a missing session fails with a 401
+  /// [PocketBaseException] before any request is made. An explicit [token]
+  /// (used by the auth endpoints, e.g. `auth-refresh`) takes precedence.
+  ///
   /// Throws a [PocketBaseException] for any non-2xx response (or an unreadable
   /// success body) and lets transport errors from `http` propagate unchanged.
   Future<Map<String, dynamic>> send(
@@ -134,11 +162,16 @@ class PocketBaseClient {
     Map<String, dynamic>? body,
     String? token,
     Map<String, String>? query,
+    bool auth = false,
   }) async {
+    final resolvedToken = token ?? (auth ? _session?.token : null);
+    if (auth && (resolvedToken == null || resolvedToken.isEmpty)) {
+      throw const PocketBaseException(401, 'You are not signed in.');
+    }
     final request = http.Request(method, apiUri(path, query));
     request.headers['Accept'] = 'application/json';
-    if (token != null && token.isNotEmpty) {
-      request.headers['Authorization'] = token;
+    if (resolvedToken != null && resolvedToken.isNotEmpty) {
+      request.headers['Authorization'] = resolvedToken;
     }
     if (body != null) {
       request.headers['Content-Type'] = 'application/json';

@@ -5,7 +5,6 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'package:media_tracker/l10n/app_language.dart';
 import 'package:media_tracker/main.dart';
@@ -18,6 +17,8 @@ import 'package:media_tracker/providers/theme_provider.dart';
 import 'package:media_tracker/repositories/media_repository.dart';
 import 'package:media_tracker/screens/library_screen.dart';
 import 'package:media_tracker/services/tmdb_client.dart';
+
+import 'pocketbase_test_helpers.dart';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // fakes
@@ -204,29 +205,6 @@ Map<String, dynamic> _requestBody(http.Request request) {
   return Map<String, dynamic>.from(decoded as Map);
 }
 
-/// Signs a [SupabaseClient] in without a backend so `currentUser` is set.
-Future<void> _recoverSession(SupabaseClient client) {
-  return client.auth.recoverSession(
-    jsonEncode(<String, dynamic>{
-      'access_token': 'access-token',
-      'refresh_token': 'refresh-token',
-      'token_type': 'bearer',
-      'expires_in': 3600,
-      'expires_at':
-          DateTime.now().add(const Duration(hours: 1)).millisecondsSinceEpoch ~/
-          1000,
-      'user': <String, dynamic>{
-        'id': 'user-1',
-        'aud': 'authenticated',
-        'role': 'authenticated',
-        'app_metadata': <String, dynamic>{},
-        'user_metadata': <String, dynamic>{},
-        'created_at': '2026-01-01T00:00:00.000Z',
-      },
-    }),
-  );
-}
-
 // ─────────────────────────────────────────────────────────────────────────────
 // tests
 // ─────────────────────────────────────────────────────────────────────────────
@@ -237,20 +215,10 @@ void main() {
   group('MediaRepository.updateMetadata', () {
     test('sends exactly the metadata fields, no tracking state', () async {
       final requests = <http.Request>[];
-      final client = SupabaseClient(
-        'https://example.supabase.co',
-        'public-anon-key',
-        httpClient: MockClient((request) async {
-          requests.add(request);
-          return http.Response(
-            jsonEncode(_storedRow()),
-            200,
-            request: request,
-            headers: <String, String>{'content-type': 'application/json'},
-          );
-        }),
+      final client = pocketBaseTestClient(
+        requests,
+        (request) async => jsonResponse(request, _storedRow()),
       );
-      await _recoverSession(client);
 
       final repository = MediaRepository(client);
       final stored = await repository.updateMetadata(
@@ -277,6 +245,13 @@ void main() {
       );
 
       expect(requests, hasLength(1));
+      final request = requests.single;
+      expect(request.method, 'PATCH');
+      expect(
+        request.url.path,
+        '/api/collections/iwatched_media_items/records/item-1',
+      );
+      expect(request.headers['Authorization'], kTestToken);
       final body = _requestBody(requests.single);
       expect(body.keys.toSet(), kMetadataUpdateFields);
       expect(kMetadataUpdateFields, <String>{

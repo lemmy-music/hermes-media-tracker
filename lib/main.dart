@@ -2,7 +2,6 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
-import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'config/app_config.dart';
 import 'providers/auth_provider.dart';
@@ -11,6 +10,7 @@ import 'providers/settings_provider.dart';
 import 'providers/theme_provider.dart';
 import 'repositories/media_repository.dart';
 import 'services/openlibrary_client.dart';
+import 'services/pocketbase_client.dart';
 import 'services/tmdb_client.dart';
 import 'widgets/auth_gate.dart';
 
@@ -21,15 +21,14 @@ Future<void> main() async {
   final settingsProvider = SettingsProvider();
   await Future.wait([themeProvider.load(), settingsProvider.load()]);
 
-  await Supabase.initialize(
-    url: AppConfig.supabaseUrl,
-    // The publishable key replaces the legacy "anon" key — public by design.
-    publishableKey: AppConfig.supabaseAnonKey,
-  );
+  // One shared client: the auth provider keeps its session in sync and the
+  // repository sends its data requests with that session.
+  final pocketBaseClient = PocketBaseClient(baseUrl: AppConfig.pocketbaseUrl);
 
   // Localized auth error messages follow the settings language — read lazily
   // so a later language switch is picked up.
   final authProvider = PocketBaseAuthProvider(
+    client: pocketBaseClient,
     language: () => settingsProvider.language,
   );
   // Restore the persisted session in the background; the AuthGate shows a
@@ -41,6 +40,7 @@ Future<void> main() async {
       themeProvider: themeProvider,
       settingsProvider: settingsProvider,
       authProvider: authProvider,
+      pocketBaseClient: pocketBaseClient,
     ),
   );
 }
@@ -51,6 +51,7 @@ class MediaTrackerApp extends StatelessWidget {
     required this.themeProvider,
     required this.settingsProvider,
     required this.authProvider,
+    this.pocketBaseClient,
     this.repository,
     this.tmdbClient,
     this.openLibraryClient,
@@ -60,7 +61,11 @@ class MediaTrackerApp extends StatelessWidget {
   final SettingsProvider settingsProvider;
   final AuthProvider authProvider;
 
-  /// Overridable so widget tests can run without a live Supabase backend.
+  /// The shared PocketBase client (carries the auth session), passed to the
+  /// repository. Overridable so tests can inject a stubbed client.
+  final PocketBaseClient? pocketBaseClient;
+
+  /// Overridable so widget tests can run without a live backend.
   final MediaRepository? repository;
 
   /// Overridable so widget tests can supply a stub metadata client.
@@ -77,7 +82,7 @@ class MediaTrackerApp extends StatelessWidget {
         ChangeNotifierProvider<SettingsProvider>.value(value: settingsProvider),
         ChangeNotifierProvider<AuthProvider>.value(value: authProvider),
         Provider<MediaRepository>(
-          create: (_) => repository ?? MediaRepository(),
+          create: (_) => repository ?? MediaRepository(pocketBaseClient),
         ),
         Provider<TmdbClient>(create: (_) => tmdbClient ?? TmdbClient()),
         Provider<OpenLibraryClient>(

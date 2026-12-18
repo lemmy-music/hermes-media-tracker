@@ -92,6 +92,7 @@ class PocketBaseAuthProvider extends AuthProvider {
   /// `SharedPreferences` keys of the persisted session.
   static const String tokenKey = 'pocketbase_auth_token';
   static const String emailKey = 'pocketbase_auth_email';
+  static const String userIdKey = 'pocketbase_auth_user_id';
 
   final PocketBaseClient _client;
 
@@ -120,28 +121,30 @@ class PocketBaseAuthProvider extends AuthProvider {
     final prefs = await SharedPreferences.getInstance();
     final token = prefs.getString(tokenKey);
     final storedEmail = prefs.getString(emailKey);
+    final storedUserId = prefs.getString(userIdKey);
     if (token == null || token.isEmpty) {
-      _apply(null, null);
+      _apply(null, null, null);
       return;
     }
 
     try {
       final session = await _client.refresh(token);
       final email = session.email ?? storedEmail;
-      await _persist(session.token, email, prefs);
-      _apply(session.token, email);
+      final userId = session.userId.isEmpty ? storedUserId : session.userId;
+      await _persist(session.token, email, userId, prefs);
+      _apply(session.token, email, userId);
     } on PocketBaseException catch (error) {
       if (error.isUnauthorized) {
         await _clearStorage(prefs);
-        _apply(null, null);
+        _apply(null, null, null);
       } else {
         // Server unreachable / 5xx: keep the cached session instead of
         // logging the user out because of a temporary outage.
-        _apply(token, storedEmail);
+        _apply(token, storedEmail, storedUserId);
       }
     } catch (_) {
       // Network failure: same tolerance as above.
-      _apply(token, storedEmail);
+      _apply(token, storedEmail, storedUserId);
     }
   }
 
@@ -223,7 +226,7 @@ class PocketBaseAuthProvider extends AuthProvider {
     _pendingOtpId = null;
     final prefs = await SharedPreferences.getInstance();
     await _clearStorage(prefs);
-    _apply(null, null);
+    _apply(null, null, null);
   }
 
   Future<void> _establish(
@@ -232,13 +235,14 @@ class PocketBaseAuthProvider extends AuthProvider {
   }) async {
     final email = session.email ?? fallbackEmail;
     final prefs = await SharedPreferences.getInstance();
-    await _persist(session.token, email, prefs);
-    _apply(session.token, email);
+    await _persist(session.token, email, session.userId, prefs);
+    _apply(session.token, email, session.userId);
   }
 
   Future<void> _persist(
     String token,
     String? email,
+    String? userId,
     SharedPreferences prefs,
   ) async {
     await prefs.setString(tokenKey, token);
@@ -247,15 +251,28 @@ class PocketBaseAuthProvider extends AuthProvider {
     } else {
       await prefs.remove(emailKey);
     }
+    if (userId != null && userId.isNotEmpty) {
+      await prefs.setString(userIdKey, userId);
+    } else {
+      await prefs.remove(userIdKey);
+    }
   }
 
   Future<void> _clearStorage(SharedPreferences prefs) async {
     await prefs.remove(tokenKey);
     await prefs.remove(emailKey);
+    await prefs.remove(userIdKey);
   }
 
-  void _apply(String? token, String? email) {
+  void _apply(String? token, String? email, String? userId) {
     final signedIn = token != null && token.isNotEmpty;
+    // Keep the shared client's session in sync: the data layer reads the
+    // token and the signed-in record id from it.
+    _client.setSession(
+      signedIn
+          ? PocketBaseSession(token: token, userId: userId ?? '', email: email)
+          : null,
+    );
     final nextStatus = signedIn ? AuthStatus.signedIn : AuthStatus.signedOut;
     final nextEmail = signedIn ? email : null;
     if (nextStatus == _status && nextEmail == _email) return;

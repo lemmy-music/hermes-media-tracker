@@ -492,6 +492,69 @@ void main() {
       final prefs = await SharedPreferences.getInstance();
       expect(prefs.getString(PocketBaseAuthProvider.tokenKey), isNull);
       expect(prefs.getString(PocketBaseAuthProvider.emailKey), isNull);
+      expect(prefs.getString(PocketBaseAuthProvider.userIdKey), isNull);
+    });
+  });
+
+  group('PocketBaseAuthProvider — shared client session', () {
+    test('signing in and out keeps the client session in sync', () async {
+      final requests = <http.Request>[];
+      final client = PocketBaseClient(
+        baseUrl: _base,
+        httpClient: MockClient((request) async {
+          requests.add(request);
+          return _response(request, _authBody());
+        }),
+      );
+      addTearDown(client.close);
+      final auth = PocketBaseAuthProvider(client: client);
+      addTearDown(auth.dispose);
+
+      final error = await auth.signInWithPassword(
+        email: 'daniel@example.com',
+        password: 'secret-password',
+      );
+
+      expect(error, isNull);
+      // The data layer reads token + record id from the same client.
+      expect(client.session?.token, 'jwt-token');
+      expect(client.session?.userId, 'rec-1');
+      expect(client.session?.email, 'daniel@example.com');
+
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getString(PocketBaseAuthProvider.userIdKey), 'rec-1');
+
+      await auth.signOut();
+
+      expect(client.session, isNull);
+    });
+
+    test('a restored session is applied to the client', () async {
+      SharedPreferences.setMockInitialValues(<String, Object>{
+        PocketBaseAuthProvider.tokenKey: 'old-token',
+        PocketBaseAuthProvider.emailKey: 'daniel@example.com',
+        PocketBaseAuthProvider.userIdKey: 'rec-1',
+      });
+      final client = PocketBaseClient(
+        baseUrl: _base,
+        httpClient: MockClient(
+          (request) async => _response(request, <String, dynamic>{
+            'token': 'fresh-token',
+            'record': <String, dynamic>{
+              'id': 'rec-1',
+              'email': 'daniel@example.com',
+            },
+          }),
+        ),
+      );
+      addTearDown(client.close);
+      final auth = PocketBaseAuthProvider(client: client);
+      addTearDown(auth.dispose);
+
+      await auth.init();
+
+      expect(client.session?.token, 'fresh-token');
+      expect(client.session?.userId, 'rec-1');
     });
   });
 }
