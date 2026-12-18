@@ -38,11 +38,12 @@ class AppConfig {
 
   /// User-visible app version shown in the settings footer.
   ///
-  /// Bump when shipping; the web build carries no git metadata. Overridable at
-  /// build time with `--dart-define=APP_VERSION=...`.
+  /// The real value is injected by CI as the short commit hash (e.g.
+  /// `a6c4d17`) via `--dart-define=APP_VERSION=...`; local builds show `dev`.
+  /// No manual bumping needed.
   static const String appVersion = String.fromEnvironment(
     'APP_VERSION',
-    defaultValue: '2.0',
+    defaultValue: 'dev',
   );
 
   /// Base URL of the TMDB v3 REST API.

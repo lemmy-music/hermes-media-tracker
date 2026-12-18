@@ -28,8 +28,11 @@ jobs:
     - name: Analyze code
       run: dart analyze || true
 
+    - name: Set app version
+      run: echo "APP_VERSION=${GITHUB_SHA::7}" >> "$GITHUB_ENV"
+
     - name: Build Web
-      run: flutter build web --release --dart-define=TMDB_TOKEN=${{ secrets.TMDB_TOKEN }}
+      run: flutter build web --release --dart-define=TMDB_TOKEN=${{ secrets.TMDB_TOKEN }} --dart-define=APP_VERSION=$APP_VERSION
 
     - name: Deploy to GitHub Pages
       if: github.ref == 'refs/heads/main' && github.event_name == 'push'
