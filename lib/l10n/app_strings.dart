@@ -493,6 +493,16 @@ class AppStrings {
   String get darkActive => _t('darkActive');
   String get lightActive => _t('lightActive');
   String get languageLabel => _t('languageLabel');
+
+  /// Title of the confirmation dialog before a language switch.
+  String get languageChangeTitle => _t('languageChangeTitle');
+
+  /// Body of that dialog: a switch re-fetches all metadata from TMDB.
+  String get languageChangeMessage => _t('languageChangeMessage');
+
+  /// Confirm action in the language-switch dialog.
+  String get languageChangeConfirm => _t('languageChangeConfirm');
+
   String get signOut => _t('signOut');
   String get tmdbAttribution => _t('tmdbAttribution');
 
@@ -954,6 +964,11 @@ const Map<AppLanguage, Map<String, String>> _kStrings = {
     'darkActive': 'Dunkles Farbschema aktiv',
     'lightActive': 'Helles Farbschema aktiv',
     'languageLabel': 'Sprache',
+    'languageChangeTitle': 'Sprache wechseln?',
+    'languageChangeMessage':
+        'Beim Sprachwechsel werden alle Titel und Folgen neu von TMDB geladen '
+        '(Metadaten-Aktualisierung). Das kann einen Moment dauern.',
+    'languageChangeConfirm': 'Wechseln',
     'signOut': 'Abmelden',
     'tmdbAttribution':
         'Dieses Produkt verwendet die TMDB-API, wird aber nicht von TMDB '
@@ -1268,6 +1283,11 @@ const Map<AppLanguage, Map<String, String>> _kStrings = {
     'darkActive': 'Dark color scheme active',
     'lightActive': 'Light color scheme active',
     'languageLabel': 'Language',
+    'languageChangeTitle': 'Change language?',
+    'languageChangeMessage':
+        'Changing the language re-fetches all titles and episodes from TMDB '
+        '(metadata refresh). This can take a moment.',
+    'languageChangeConfirm': 'Switch',
     'signOut': 'Sign out',
     'tmdbAttribution':
         'This product uses the TMDB API but is not endorsed or certified by '

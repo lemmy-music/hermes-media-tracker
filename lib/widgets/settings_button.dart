@@ -112,7 +112,7 @@ class _SettingsSheet extends StatelessWidget {
                 selected: <AppLanguage>{settingsProvider.language},
                 showSelectedIcon: false,
                 onSelectionChanged: (selection) =>
-                    settingsProvider.setLanguage(selection.first),
+                    _confirmLanguageChange(context, selection.first),
               ),
             ),
             const Divider(height: 1),
@@ -166,6 +166,41 @@ class _SettingsSheet extends StatelessWidget {
         ),
       ),
     );
+  }
+
+  // ─── language ──────────────────────────────────────────────────────────────
+
+  /// Asks before switching languages, because a switch re-fetches all titles
+  /// and episodes from TMDB. Cancelling keeps the old language (and the
+  /// segment snaps back, since [SegmentedButton.selected] stays bound to the
+  /// provider value).
+  Future<void> _confirmLanguageChange(
+    BuildContext context,
+    AppLanguage language,
+  ) async {
+    final settings = context.read<SettingsProvider>();
+    if (language == settings.language) return;
+    final strings = AppStrings.read(context);
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(strings.languageChangeTitle),
+        content: Text(strings.languageChangeMessage),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: Text(strings.cancel),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: Text(strings.languageChangeConfirm),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+    if (!context.mounted) return;
+    context.read<SettingsProvider>().setLanguage(language);
   }
 
   // ─── export ────────────────────────────────────────────────────────────────

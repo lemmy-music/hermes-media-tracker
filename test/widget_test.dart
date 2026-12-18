@@ -357,7 +357,7 @@ void main() {
     expect(find.text('Send code'), findsNothing);
   });
 
-  testWidgets('settings sheet toggles the language immediately', (
+  testWidgets('settings sheet confirms before switching the language', (
     WidgetTester tester,
   ) async {
     await _pumpApp(tester, auth: _FakeAuth());
@@ -366,8 +366,12 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Settings'), findsOneWidget);
 
-    // Switch to German — the whole UI (and this sheet) must update at once.
+    // Switch to German — the sheet asks first, then the whole UI (and this
+    // sheet) updates at once.
     await tester.tap(find.text('Deutsch'));
+    await tester.pumpAndSettle();
+    expect(find.text('Change language?'), findsOneWidget);
+    await tester.tap(find.widgetWithText(FilledButton, 'Switch'));
     await tester.pumpAndSettle();
     expect(find.text('Einstellungen'), findsOneWidget);
     expect(find.text('Abmelden'), findsOneWidget);
@@ -375,6 +379,9 @@ void main() {
 
     // …and back to English.
     await tester.tap(find.text('English'));
+    await tester.pumpAndSettle();
+    expect(find.text('Sprache wechseln?'), findsOneWidget);
+    await tester.tap(find.widgetWithText(FilledButton, 'Wechseln'));
     await tester.pumpAndSettle();
     expect(find.text('Settings'), findsOneWidget);
     expect(find.text('Sign out'), findsOneWidget);
