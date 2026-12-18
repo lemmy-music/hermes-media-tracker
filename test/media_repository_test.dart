@@ -235,59 +235,32 @@ void main() {
   });
 
   group('MediaRepository.delete', () {
-    test('removes episodes and reading-log entries before the item', () async {
+    test('deletes only the item — PocketBase cascades the children', () async {
       final requests = <http.Request>[];
       final client = pocketBaseTestClient(requests, (request) async {
-        final path = request.url.path;
-        if (request.method == 'GET') {
-          if (path.contains('iwatched_episodes')) {
-            return jsonResponse(
-              request,
-              pocketBaseList(<Map<String, dynamic>>[
-                <String, dynamic>{
-                  'id': 'ep-1',
-                  'media_item_id': 'item-1',
-                  'season_number': 1,
-                  'episode_number': 1,
-                  'watched': false,
-                },
-              ]),
-            );
-          }
-          return jsonResponse(
-            request,
-            pocketBaseList(<Map<String, dynamic>>[
-              <String, dynamic>{
-                'id': 'log-1',
-                'media_item_id': 'item-1',
-                'pages': 10,
-                'logged_at': '2026-01-01 00:00:00.000Z',
-              },
-            ]),
-          );
-        }
         return http.Response('', 204, request: request);
       });
 
       await MediaRepository(client).delete('item-1');
 
+      // Server-side cascade: no child lookups, no child deletes, no batch.
+      expect(requests, hasLength(1));
+      expect(requests.single.method, 'DELETE');
+      expect(
+        requests.single.url.path,
+        '/api/collections/iwatched_media_items/records/item-1',
+      );
+      expect(requests.single.headers['Authorization'], kTestToken);
       final deletes = requests
           .where((request) => request.method == 'DELETE')
           .map((request) => request.url.path)
           .toList();
       expect(deletes, <String>[
-        '/api/collections/iwatched_episodes/records/ep-1',
-        '/api/collections/iwatched_reading_log/records/log-1',
         '/api/collections/iwatched_media_items/records/item-1',
       ]);
-      final filters = requests
-          .where((request) => request.method == 'GET')
-          .map((request) => request.url.queryParameters['filter'])
-          .toList();
-      expect(filters, everyElement("(media_item_id='item-1')"));
     });
 
-    test('deleteAll removes every item of the library', () async {
+    test('deleteAll removes every item of the library in one batch', () async {
       final requests = <http.Request>[];
       final client = pocketBaseTestClient(requests, (request) async {
         if (request.method == 'GET' &&
@@ -300,10 +273,14 @@ void main() {
             ]),
           );
         }
-        if (request.method == 'GET') {
-          return jsonResponse(
+        if (isBatchRequest(request)) {
+          return batchJsonResponse(
             request,
-            pocketBaseList(const <Map<String, dynamic>>[]),
+            List<Map<String, dynamic>?>.filled(
+              batchRequests(request).length,
+              null,
+            ),
+            statuses: List<int>.filled(batchRequests(request).length, 204),
           );
         }
         return http.Response('', 204, request: request);
@@ -311,15 +288,64 @@ void main() {
 
       await MediaRepository(client).deleteAll();
 
-      final deletes = requests
-          .where((request) => request.method == 'DELETE')
-          .map((request) => request.url.path)
-          .toList();
-      expect(deletes, <String>[
-        '/api/collections/iwatched_media_items/records/item-1',
-        '/api/collections/iwatched_media_items/records/item-2',
+      // One unfiltered list, then ONE batch with both deletes.
+      expect(requests, hasLength(2));
+      expect(requests.first.method, 'GET');
+      expect(requests.first.url.queryParameters.containsKey('filter'), isFalse);
+      final batch = requests.last;
+      expect(isBatchRequest(batch), isTrue);
+      expect(batch.method, 'POST');
+      expect(batch.headers['Authorization'], kTestToken);
+      expect(batchRequests(batch), <Map<String, dynamic>>[
+        <String, dynamic>{
+          'method': 'DELETE',
+          'url': '/api/collections/iwatched_media_items/records/item-1',
+        },
+        <String, dynamic>{
+          'method': 'DELETE',
+          'url': '/api/collections/iwatched_media_items/records/item-2',
+        },
       ]);
+      // No single DELETE outside the batch.
+      expect(requests.where((r) => r.method == 'DELETE'), isEmpty);
     });
+
+    test(
+      'deleteAll falls back to single deletes when /api/batch is missing',
+      () async {
+        final requests = <http.Request>[];
+        final client = pocketBaseTestClient(requests, (request) async {
+          if (request.method == 'GET') {
+            return jsonResponse(
+              request,
+              pocketBaseList(<Map<String, dynamic>>[
+                _movieRecord(id: 'item-1'),
+                _movieRecord(id: 'item-2'),
+              ]),
+            );
+          }
+          if (isBatchRequest(request)) {
+            return jsonResponse(request, <String, dynamic>{
+              'status': 404,
+              'message': "The requested resource wasn't found.",
+              'data': <String, dynamic>{},
+            }, status: 404);
+          }
+          return http.Response('', 204, request: request);
+        });
+
+        await MediaRepository(client).deleteAll();
+
+        final deletes = requests
+            .where((request) => request.method == 'DELETE')
+            .map((request) => request.url.path)
+            .toList();
+        expect(deletes, <String>[
+          '/api/collections/iwatched_media_items/records/item-1',
+          '/api/collections/iwatched_media_items/records/item-2',
+        ]);
+      },
+    );
   });
 
   group('MediaRepository errors', () {

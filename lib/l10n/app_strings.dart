@@ -527,6 +527,10 @@ class AppStrings {
   /// Progress feedback while the import writes.
   String get importing => _t('importing');
 
+  /// Warning shown next to [importing]: closing the tab would abort the
+  /// import (it cannot be resumed).
+  String get importRunningHint => _t('importRunningHint');
+
   /// Title of the dialog that asks merge vs overwrite.
   String get importModeTitle => _t('importModeTitle');
 
@@ -965,6 +969,7 @@ const Map<AppLanguage, Map<String, String>> _kStrings = {
     'exportFailedTitle': 'Export fehlgeschlagen',
     'exportCancelled': 'Export abgebrochen',
     'importing': 'Daten werden importiert…',
+    'importRunningHint': 'Import läuft – Tab nicht schließen.',
     'importModeTitle': 'Import-Modus',
     'importModeMessage':
         'Wie sollen die importierten Daten behandelt werden?\n\n'
@@ -1277,6 +1282,7 @@ const Map<AppLanguage, Map<String, String>> _kStrings = {
     'exportFailedTitle': 'Export failed',
     'exportCancelled': 'Export cancelled',
     'importing': 'Importing your data…',
+    'importRunningHint': 'Import in progress – do not close this tab.',
     'importModeTitle': 'Import mode',
     'importModeMessage':
         'How should the imported data be handled?\n\n'

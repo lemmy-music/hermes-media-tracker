@@ -10,6 +10,7 @@ import '../providers/settings_provider.dart';
 import '../providers/theme_provider.dart';
 import '../repositories/media_repository.dart';
 import '../services/data_port_service.dart';
+import '../services/unload_guard.dart';
 
 /// Central settings entry point (gear icon) shown in every screen's AppBar.
 ///
@@ -165,7 +166,8 @@ class _SettingsSheet extends StatelessWidget {
     final messenger = ScaffoldMessenger.of(context);
 
     _showProgress(messenger, strings.exporting);
-    final result = await service.exportData();
+    // Ask the browser for confirmation before the tab is closed mid-export.
+    final result = await withUnloadGuard(() => service.exportData());
     messenger.hideCurrentSnackBar();
 
     switch (result.status) {
@@ -218,6 +220,7 @@ class _SettingsSheet extends StatelessWidget {
       return;
     }
     if (parsed == null) return; // user cancelled
+    final importData = parsed;
     if (!context.mounted) return;
 
     // 2. Merge or overwrite?
@@ -234,8 +237,15 @@ class _SettingsSheet extends StatelessWidget {
     // 3. Write. The library is reloaded afterwards so the new rows show up.
     if (!context.mounted) return;
     final messenger = ScaffoldMessenger.of(context);
-    _showProgress(messenger, strings.importing);
-    final result = await service.importData(parsed, overwrite: overwrite);
+    _showProgress(
+      messenger,
+      '${strings.importing}\n${strings.importRunningHint}',
+    );
+    // A reload would abort the import (it runs in JS and cannot be resumed),
+    // so the browser asks for confirmation while it is in flight.
+    final result = await withUnloadGuard(
+      () => service.importData(importData, overwrite: overwrite),
+    );
     messenger.hideCurrentSnackBar();
 
     if (!result.isSuccess) {

@@ -68,3 +68,52 @@ Map<String, dynamic> pocketBaseList(
   'totalPages': totalPages ?? 1,
   'items': items,
 };
+
+/// Whether [request] targets PocketBase's transactional batch endpoint.
+bool isBatchRequest(http.Request request) => request.url.path == '/api/batch';
+
+/// The `requests` array of a `POST /api/batch` body, in sent order.
+List<Map<String, dynamic>> batchRequests(http.Request request) {
+  final body = Map<String, dynamic>.from(jsonDecode(request.body) as Map);
+  return (body['requests'] as List)
+      .map((entry) => Map<String, dynamic>.from(entry as Map))
+      .toList();
+}
+
+/// A successful `POST /api/batch` response: a JSON **array** with one
+/// `{"status": 200, "body": …}` entry per sub-request.
+http.Response batchJsonResponse(
+  http.Request request,
+  List<Map<String, dynamic>?> bodies, {
+  List<int>? statuses,
+}) => http.Response(
+  jsonEncode(<Map<String, dynamic>>[
+    for (var i = 0; i < bodies.length; i++)
+      <String, dynamic>{
+        'status': statuses == null ? 200 : statuses[i],
+        'body': bodies[i],
+      },
+  ]),
+  200,
+  request: request,
+  headers: <String, String>{'content-type': 'application/json'},
+);
+
+/// PocketBase's 400 answer for a failed batch transaction.
+http.Response batchFailureResponse(http.Request request) =>
+    jsonResponse(request, <String, dynamic>{
+      'status': 400,
+      'message': 'Batch transaction failed.',
+      'data': <String, dynamic>{
+        'requests': <String, dynamic>{
+          '0': <String, dynamic>{
+            'code': 'batch_request_failed',
+            'response': <String, dynamic>{
+              'status': 400,
+              'message': 'Failed to create record.',
+              'data': <String, dynamic>{},
+            },
+          },
+        },
+      },
+    }, status: 400);

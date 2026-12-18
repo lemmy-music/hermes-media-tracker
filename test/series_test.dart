@@ -564,6 +564,22 @@ void main() {
         if (request.method == 'DELETE') {
           return http.Response('', 204, request: request);
         }
+        if (isBatchRequest(request)) {
+          // One stored row per sub-request: an existing row keeps its id, a
+          // new row gets a fresh one.
+          final results = <Map<String, dynamic>>[];
+          for (final sub in batchRequests(request)) {
+            final body = Map<String, dynamic>.from(
+              (sub['body'] as Map?) ?? const <String, dynamic>{},
+            );
+            final url = sub['url'] as String;
+            final id = sub['method'] == 'POST'
+                ? 'ep-new-${results.length + 1}'
+                : url.split('/').last;
+            results.add(<String, dynamic>{..._episodeRow(), ...body, 'id': id});
+          }
+          return batchJsonResponse(request, results);
+        }
         // POST / PATCH answer with the stored episode, echoing the payload.
         final body = _requestBody(request);
         return jsonResponse(request, <String, dynamic>{
@@ -583,27 +599,35 @@ void main() {
         _storedEpisodes(2, watched: 1),
       );
 
-      // Every episode is looked up by its unique key first, then POSTed.
+      // ONE filtered lookup resolves the whole batch, then one batch POST.
       final lookups = requests.where((r) => r.method == 'GET').toList();
-      expect(lookups, hasLength(2));
+      expect(lookups, hasLength(1));
       expect(
         lookups.first.url.path,
         '/api/collections/iwatched_episodes/records',
       );
       expect(
         lookups.first.url.queryParameters['filter'],
-        "(media_item_id='series-1' && season_number=1 && episode_number=1)",
+        "(media_item_id='series-1')",
       );
-      final posts = requests.where((r) => r.method == 'POST').toList();
-      expect(posts, hasLength(2));
-      for (final post in posts) {
-        expect(post.url.path, '/api/collections/iwatched_episodes/records');
-        final row = _requestBody(post);
+      final batches = requests.where(isBatchRequest).toList();
+      expect(batches, hasLength(1));
+      final subs = batchRequests(batches.single);
+      expect(subs, hasLength(2));
+      for (final sub in subs) {
+        expect(sub['method'], 'POST');
+        expect(sub['url'], '/api/collections/iwatched_episodes/records');
+        final row = Map<String, dynamic>.from(sub['body'] as Map);
         expect(row.keys.toSet(), kEpisodeMetadataFields.union({'user_id'}));
         expect(row['user_id'], kTestUserId);
         expect(row.containsKey('watched'), isFalse);
         expect(row.containsKey('watched_at'), isFalse);
       }
+      // No per-record POST outside the batch.
+      expect(
+        requests.where((r) => r.method == 'POST' && !isBatchRequest(r)),
+        isEmpty,
+      );
       expect(stored, hasLength(2));
     });
 
@@ -611,15 +635,22 @@ void main() {
       final requests = <http.Request>[];
       final repo = repository(
         requests,
-        existing: <Map<String, dynamic>>[_episodeRow()],
+        existing: <Map<String, dynamic>>[
+          <String, dynamic>{..._episodeRow(), 'media_item_id': 'series-1'},
+        ],
       );
 
       await repo.upsertEpisodeMetadata(_storedEpisodes(1, watched: 1));
 
-      expect(requests.where((r) => r.method == 'POST'), isEmpty);
-      final patch = requests.singleWhere((r) => r.method == 'PATCH');
-      expect(patch.url.path, '/api/collections/iwatched_episodes/records/ep-1');
-      final body = _requestBody(patch);
+      expect(
+        requests.where((r) => r.method == 'POST' && !isBatchRequest(r)),
+        isEmpty,
+      );
+      final batch = requests.singleWhere(isBatchRequest);
+      final sub = batchRequests(batch).single;
+      expect(sub['method'], 'PATCH');
+      expect(sub['url'], '/api/collections/iwatched_episodes/records/ep-1');
+      final body = Map<String, dynamic>.from(sub['body'] as Map);
       expect(body.keys.toSet(), kEpisodeMetadataFields);
       expect(body.containsKey('watched'), isFalse);
       expect(body.containsKey('watched_at'), isFalse);
@@ -631,8 +662,10 @@ void main() {
 
       await repo.upsertEpisodes(_storedEpisodes(1, watched: 1));
 
-      final post = requests.singleWhere((r) => r.method == 'POST');
-      final body = _requestBody(post);
+      final batch = requests.singleWhere(isBatchRequest);
+      final sub = batchRequests(batch).single;
+      expect(sub['method'], 'POST');
+      final body = Map<String, dynamic>.from(sub['body'] as Map);
       expect(body['user_id'], kTestUserId);
       expect(body['watched'], isTrue);
       expect(body['watched_at'], isNotNull);
@@ -681,13 +714,17 @@ void main() {
         "(media_item_id='item-1' && season_number=2)",
       );
       expect(list.url.queryParameters['sort'], 'season_number,episode_number');
-      final patches = requests.where((r) => r.method == 'PATCH').toList();
-      expect(patches, hasLength(2));
+      // The season is patched in one transactional batch, not one by one.
+      expect(requests.where((r) => r.method == 'PATCH'), isEmpty);
+      final batch = requests.singleWhere(isBatchRequest);
+      final subs = batchRequests(batch);
+      expect(subs, hasLength(2));
+      expect(subs.first['method'], 'PATCH');
       expect(
-        patches.first.url.path,
+        subs.first['url'],
         '/api/collections/iwatched_episodes/records/ep-1',
       );
-      final body = _requestBody(patches.first);
+      final body = Map<String, dynamic>.from(subs.first['body'] as Map);
       expect(body['watched'], isTrue);
       expect(body['watched_at'], isNotNull);
       expect(updated, hasLength(2));
@@ -706,8 +743,10 @@ void main() {
         requests.first.url.queryParameters['filter'],
         "(media_item_id='item-1' && season_number=3)",
       );
-      final patch = requests.singleWhere((r) => r.method == 'PATCH');
-      expect(_requestBody(patch), <String, dynamic>{
+      final batch = requests.singleWhere(isBatchRequest);
+      final sub = batchRequests(batch).single;
+      expect(sub['method'], 'PATCH');
+      expect(Map<String, dynamic>.from(sub['body'] as Map), <String, dynamic>{
         'watched': false,
         'watched_at': null,
       });

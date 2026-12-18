@@ -28,6 +28,15 @@ const String kEpisodesCollection = 'iwatched_episodes';
 /// PocketBase collection holding the reading log (`reading_log`).
 const String kReadingLogCollection = 'iwatched_reading_log';
 
+/// One planned episode write: a batch sub-request plus whether it creates a
+/// new row (POST) or updates an existing one (PATCH).
+typedef _EpisodeWrite = ({
+  String method,
+  String url,
+  Map<String, dynamic> body,
+  bool isNew,
+});
+
 /// Data access for `iwatched_media_items`, `iwatched_episodes` and
 /// `iwatched_reading_log` via the PocketBase REST API.
 ///
@@ -38,9 +47,25 @@ const String kReadingLogCollection = 'iwatched_reading_log';
 ///
 /// There is no realtime/stream API on purpose — callers load on demand and
 /// refresh manually (`RefreshIndicator` / refresh button). PocketBase has no
-/// bulk upsert / bulk update / cascade endpoints, so the equivalents are built
-/// from filtered reads plus per-record POST/PATCH/DELETE requests.
+/// bulk upsert endpoint, so writes are built from **one filtered read** for
+/// the whole batch plus chunked `POST /api/batch` calls (at most 100
+/// sub-requests each, transactional). Filtered reads are expensive on the
+/// production host, so their number is kept to a minimum per operation.
+/// Deleting an item relies on PocketBase's server-side cascade (relations with
+/// `cascadeDelete`).
 class MediaRepository {
+  /// Maximum number of sub-requests a single `POST /api/batch` accepts.
+  static const int batchLimit = 100;
+
+  /// Sub-requests per batch used for episode writes (POST / PATCH).
+  static const int episodeBatchSize = 50;
+
+  /// Sub-requests per batch used for deletes.
+  static const int deleteBatchSize = 100;
+
+  /// Media-item ids per episode-lookup filter (`||`-combined).
+  static const int lookupChunkSize = 15;
+
   /// The optional positional argument is only used to inject a client (with a
   /// stubbed HTTP transport in tests, or the shared instance from `main.dart`);
   /// production code falls back to a lazily created [PocketBaseClient].
@@ -188,44 +213,115 @@ class MediaRepository {
     auth: true,
   );
 
-  /// Finds the stored episode matching the
-  /// `(media_item_id, season_number, episode_number)` unique key, or `null`.
-  Future<Map<String, dynamic>?> _findEpisode(
-    String mediaItemId,
-    int seasonNumber,
-    int episodeNumber,
-  ) => _fetchFirst(
-    kEpisodesCollection,
-    filter:
-        '(media_item_id=${_literal(mediaItemId)} && '
-        'season_number=$seasonNumber && '
-        'episode_number=$episodeNumber)',
-    sort: 'created_at',
-  );
+  /// Splits [items] into consecutive chunks of at most [size] entries.
+  List<List<T>> _chunked<T>(List<T> items, int size) {
+    final chunks = <List<T>>[];
+    for (var i = 0; i < items.length; i += size) {
+      final end = i + size < items.length ? i + size : items.length;
+      chunks.add(items.sublist(i, end));
+    }
+    return chunks;
+  }
 
-  /// Deletes the child rows of [mediaItemId] and then the item itself —
-  /// PocketBase has no `ON DELETE CASCADE`, so the cascade of the old schema
-  /// is reproduced explicitly.
-  Future<void> _deleteItemCascade(String mediaItemId) async {
-    final filter = '(media_item_id=${_literal(mediaItemId)})';
-    for (final collection in const <String>[
-      kEpisodesCollection,
-      kReadingLogCollection,
-    ]) {
-      final children = await _fetchRecords(
-        collection,
+  /// Stable lookup key of an episode: `(media_item_id, season, episode)`.
+  String _episodeKey(String mediaItemId, int season, int episode) =>
+      '$mediaItemId\u0000$season\u0000$episode';
+
+  /// Builds the `url` of a batch sub-request for a record endpoint.
+  String _recordBatchUrl(String collection, [String? id]) => id == null
+      ? '/api/collections/$collection/records'
+      : '/api/collections/$collection/records/${Uri.encodeComponent(id)}';
+
+  /// One `POST /api/batch` call for [requests], returning the sub-results.
+  Future<List<Map<String, dynamic>>> _sendBatch(
+    List<Map<String, dynamic>> requests,
+  ) => client.sendBatch(requests);
+
+  /// Reads every episode of [mediaItemIds] with **one filtered list request
+  /// per chunk** of at most [lookupChunkSize] ids (paging reused from
+  /// [_fetchRecords]) and indexes them by [_episodeKey].
+  ///
+  /// Filtered lists are expensive on the production host, so the whole batch of
+  /// ids is resolved in as few requests as possible. When duplicate rows exist
+  /// for one key, the oldest (`sort: created_at`, server order) wins — the same
+  /// row the former per-episode `_findEpisode` picked.
+  Future<Map<String, Map<String, dynamic>>> _fetchEpisodesByKey(
+    Iterable<String> mediaItemIds,
+  ) async {
+    final ids = <String>{...mediaItemIds}.toList();
+    final byKey = <String, Map<String, dynamic>>{};
+    for (final chunk in _chunked(ids, lookupChunkSize)) {
+      final filter =
+          '(${chunk.map((id) => 'media_item_id=${_literal(id)}').join(' || ')})';
+      final records = await _fetchRecords(
+        kEpisodesCollection,
         filter: filter,
         sort: 'created_at',
       );
-      for (final child in children) {
-        final childId = child['id'];
-        if (childId is String && childId.isNotEmpty) {
-          await _deleteRecord(collection, childId);
-        }
+      for (final record in records) {
+        final itemId = record['media_item_id'];
+        if (itemId is! String) continue;
+        final key = _episodeKey(
+          itemId,
+          jsonInt(record['season_number']) ?? 0,
+          jsonInt(record['episode_number']) ?? 0,
+        );
+        byKey.putIfAbsent(key, () => record);
       }
     }
-    await _deleteRecord(kMediaItemsCollection, mediaItemId);
+    return byKey;
   }
+
+  /// Extracts the stored record of sub-result [index] of a batch response.
+  ///
+  /// Throws a [PocketBaseException] when the array is incomplete, the
+  /// sub-request failed or it returned no record body.
+  Map<String, dynamic> _batchRecord(
+    List<Map<String, dynamic>> results,
+    int index,
+  ) {
+    if (index >= results.length) {
+      throw const PocketBaseException(
+        0,
+        'The server returned an incomplete batch response.',
+      );
+    }
+    final result = results[index];
+    final status = jsonInt(result['status']);
+    if (status != null && (status < 200 || status >= 300)) {
+      throw PocketBaseException(
+        status,
+        'Batch sub-request ${index + 1} failed.',
+      );
+    }
+    final body = result['body'];
+    if (body is Map) return body.cast<String, dynamic>();
+    throw const PocketBaseException(
+      0,
+      'A batch sub-request returned no record.',
+    );
+  }
+
+  /// Ensures a batch response has one successful entry per sent sub-request
+  /// (used for DELETEs, whose bodies are empty).
+  void _ensureBatchOk(List<Map<String, dynamic>> results, int expected) {
+    if (results.length < expected) {
+      throw const PocketBaseException(
+        0,
+        'The server returned an incomplete batch response.',
+      );
+    }
+    for (var i = 0; i < expected; i++) {
+      final status = jsonInt(results[i]['status']);
+      if (status != null && (status < 200 || status >= 300)) {
+        throw PocketBaseException(status, 'Batch sub-request ${i + 1} failed.');
+      }
+    }
+  }
+
+  /// Whether [error] means the server does not offer `POST /api/batch` at all.
+  bool _batchUnavailable(PocketBaseException error) =>
+      error.statusCode == 404 || error.statusCode == 405;
 
   // ───────────────────────────────────────────────────────────────────────────
   // media_items
@@ -337,19 +433,22 @@ class MediaRepository {
     }, fallback: 'Could not refresh the metadata.');
   }
 
-  /// Deletes an item together with its episodes and reading-log entries.
+  /// Deletes an item; PocketBase cascades its episodes and reading-log entries
+  /// (relations with `cascadeDelete`), so no child rows are deleted here.
   Future<void> delete(String id) {
     _requireUserId();
     return _guard(() async {
-      await _deleteItemCascade(id);
+      await _deleteRecord(kMediaItemsCollection, id);
     }, fallback: 'Could not delete the item.');
   }
 
-  /// Deletes **every** media item of the signed-in user (with their episodes
-  /// and reading-log entries).
+  /// Deletes **every** media item of the signed-in user (their episodes and
+  /// reading-log entries cascade server-side).
   ///
-  /// Backs the "overwrite" import mode. PocketBase has no "delete all"
-  /// endpoint, so the library is listed and every item is removed one by one.
+  /// Backs the "overwrite" import mode: the library is listed once (unfiltered
+  /// list, fast) and the ids are deleted in transactional chunks of
+  /// [deleteBatchSize] through `POST /api/batch`. If the server has no batch
+  /// endpoint (404/405), the remaining items are deleted one by one.
   Future<void> deleteAll() {
     _requireUserId();
     return _guard(() async {
@@ -357,10 +456,33 @@ class MediaRepository {
         kMediaItemsCollection,
         sort: '-created_at',
       );
-      for (final record in records) {
-        final id = record['id'];
-        if (id is String && id.isNotEmpty) {
-          await _deleteItemCascade(id);
+      final ids = <String>[
+        for (final record in records)
+          if (record['id'] is String && (record['id'] as String).isNotEmpty)
+            record['id'] as String,
+      ];
+      final chunks = _chunked(ids, deleteBatchSize);
+      for (var i = 0; i < chunks.length; i++) {
+        final chunk = chunks[i];
+        final requests = <Map<String, dynamic>>[
+          for (final id in chunk)
+            <String, dynamic>{
+              'method': 'DELETE',
+              'url': _recordBatchUrl(kMediaItemsCollection, id),
+            },
+        ];
+        try {
+          final results = await _sendBatch(requests);
+          _ensureBatchOk(results, requests.length);
+        } on PocketBaseException catch (error) {
+          if (!_batchUnavailable(error)) rethrow;
+          // No batch endpoint on this server: delete the rest one by one.
+          for (final rest in chunks.skip(i)) {
+            for (final id in rest) {
+              await _deleteRecord(kMediaItemsCollection, id);
+            }
+          }
+          return;
         }
       }
     }, fallback: 'Could not delete your data.');
@@ -515,43 +637,25 @@ class MediaRepository {
 
   /// Inserts or updates [episodes] (matched on
   /// `media_item_id, season_number, episode_number`) and returns the stored
-  /// rows.
+  /// rows, in the order of the input.
   ///
   /// The **watch state is sent along** — this is the write used when episodes
   /// are first loaded and no row exists yet. For a metadata-only refresh use
   /// [upsertEpisodeMetadata] instead.
   ///
-  /// PocketBase has no upsert endpoint, so every episode is looked up by its
-  /// unique key first: an existing record is PATCHed, a missing one POSTed.
+  /// PocketBase has no upsert endpoint, so the existing rows of **all**
+  /// affected media items are read with one filtered list per lookup chunk
+  /// (see [_fetchEpisodesByKey]); missing episodes are then POSTed and existing
+  /// ones PATCHed in transactional batch chunks of [episodeBatchSize].
   Future<List<Episode>> upsertEpisodes(List<Episode> episodes) {
     if (episodes.isEmpty) return Future<List<Episode>>.value(const <Episode>[]);
-    final userId = _requireUserId();
-    return _guard(() async {
-      final stored = <Episode>[];
-      for (final episode in episodes) {
-        final existing = await _findEpisode(
-          episode.mediaItemId,
-          episode.seasonNumber,
-          episode.episodeNumber,
-        );
-        final payload = Map<String, dynamic>.from(episode.toMap())
-          ..remove('id')
-          ..remove('user_id')
-          ..remove('created_at');
-        final record = existing == null
-            ? await _postRecord(kEpisodesCollection, <String, dynamic>{
-                ...payload,
-                'user_id': userId,
-              })
-            : await _patchRecord(
-                kEpisodesCollection,
-                existing['id'] as String,
-                payload,
-              );
-        stored.add(Episode.fromMap(normalizeEpisodeRow(record)));
-      }
-      return stored;
-    }, fallback: 'Could not save the episodes.');
+    return _upsertEpisodesBatched(
+      episodes,
+      payloadFor: (episode) => Map<String, dynamic>.from(episode.toMap())
+        ..remove('id')
+        ..remove('user_id')
+        ..remove('created_at'),
+    );
   }
 
   /// Upserts **only the metadata columns** of [episodes] (matched on
@@ -563,27 +667,94 @@ class MediaRepository {
   /// inserted for the first time).
   Future<List<Episode>> upsertEpisodeMetadata(List<Episode> episodes) {
     if (episodes.isEmpty) return Future<List<Episode>>.value(const <Episode>[]);
+    return _upsertEpisodesBatched(episodes, payloadFor: episodeMetadataPayload);
+  }
+
+  /// Shared implementation of [upsertEpisodes] / [upsertEpisodeMetadata].
+  ///
+  /// [payloadFor] builds the record columns of one episode (never including
+  /// `id`, `user_id` or `created_at`); `user_id` is injected for new rows and
+  /// left out of PATCH bodies.
+  Future<List<Episode>> _upsertEpisodesBatched(
+    List<Episode> episodes, {
+    required Map<String, dynamic> Function(Episode episode) payloadFor,
+  }) {
     final userId = _requireUserId();
     return _guard(() async {
-      final stored = <Episode>[];
+      final existing = await _fetchEpisodesByKey(
+        episodes.map((episode) => episode.mediaItemId),
+      );
+
+      // One planned write per unique key, in the order of the input. A key
+      // that appears twice is written once with the last payload (the same
+      // end state the former lookup-then-write loop produced).
+      final writes = <String, _EpisodeWrite>{};
       for (final episode in episodes) {
-        final existing = await _findEpisode(
+        final key = _episodeKey(
           episode.mediaItemId,
           episode.seasonNumber,
           episode.episodeNumber,
         );
-        final payload = episodeMetadataPayload(episode);
-        final record = existing == null
-            ? await _postRecord(kEpisodesCollection, <String, dynamic>{
-                ...payload,
-                'user_id': userId,
-              })
-            : await _patchRecord(
-                kEpisodesCollection,
-                existing['id'] as String,
-                payload,
-              );
-        stored.add(Episode.fromMap(normalizeEpisodeRow(record)));
+        final payload = payloadFor(episode);
+        final match = existing[key];
+        if (match == null) {
+          writes[key] = (
+            method: 'POST',
+            url: _recordBatchUrl(kEpisodesCollection),
+            body: <String, dynamic>{...payload, 'user_id': userId},
+            isNew: true,
+          );
+        } else {
+          final id = match['id'];
+          if (id is! String || id.isEmpty) {
+            throw const PocketBaseException(0, 'A stored episode has no id.');
+          }
+          writes[key] = (
+            method: 'PATCH',
+            url: _recordBatchUrl(kEpisodesCollection, id),
+            body: payload,
+            isNew: false,
+          );
+        }
+      }
+
+      final storedByKey = <String, Map<String, dynamic>>{};
+      // New rows first (POST), then the existing ones (PATCH) — each in
+      // chunks of at most [episodeBatchSize] sub-requests.
+      for (final isNew in const <bool>[true, false]) {
+        final entries = writes.entries
+            .where((entry) => entry.value.isNew == isNew)
+            .toList();
+        for (final chunk in _chunked(entries, episodeBatchSize)) {
+          final results = await _sendBatch(<Map<String, dynamic>>[
+            for (final entry in chunk)
+              <String, dynamic>{
+                'method': entry.value.method,
+                'url': entry.value.url,
+                'body': entry.value.body,
+              },
+          ]);
+          for (var i = 0; i < chunk.length; i++) {
+            storedByKey[chunk[i].key] = _batchRecord(results, i);
+          }
+        }
+      }
+
+      final stored = <Episode>[];
+      for (final episode in episodes) {
+        final body =
+            storedByKey[_episodeKey(
+              episode.mediaItemId,
+              episode.seasonNumber,
+              episode.episodeNumber,
+            )];
+        if (body == null) {
+          throw const PocketBaseException(
+            0,
+            'The server returned no stored episode.',
+          );
+        }
+        stored.add(Episode.fromMap(normalizeEpisodeRow(body)));
       }
       return stored;
     }, fallback: 'Could not save the episodes.');
@@ -622,8 +793,8 @@ class MediaRepository {
   }) {
     _requireUserId();
     return _guard(() async {
-      // PocketBase has no bulk update: the season is listed and each episode
-      // is patched individually.
+      // One filtered list for the season, then the whole season is patched in
+      // transactional batch chunks.
       final records = await _fetchRecords(
         kEpisodesCollection,
         filter:
@@ -634,15 +805,29 @@ class MediaRepository {
       final watchedAt = watched
           ? DateTime.now().toUtc().toIso8601String()
           : null;
+      final targets = <String>[
+        for (final record in records)
+          if (record['id'] is String && (record['id'] as String).isNotEmpty)
+            record['id'] as String,
+      ];
       final updated = <Episode>[];
-      for (final record in records) {
-        final id = record['id'];
-        if (id is! String || id.isEmpty) continue;
-        final patched = await _patchRecord(kEpisodesCollection, id, {
-          'watched': watched,
-          'watched_at': watchedAt,
-        });
-        updated.add(Episode.fromMap(normalizeEpisodeRow(patched)));
+      for (final chunk in _chunked(targets, episodeBatchSize)) {
+        final results = await _sendBatch(<Map<String, dynamic>>[
+          for (final id in chunk)
+            <String, dynamic>{
+              'method': 'PATCH',
+              'url': _recordBatchUrl(kEpisodesCollection, id),
+              'body': <String, dynamic>{
+                'watched': watched,
+                'watched_at': watchedAt,
+              },
+            },
+        ]);
+        for (var i = 0; i < chunk.length; i++) {
+          updated.add(
+            Episode.fromMap(normalizeEpisodeRow(_batchRecord(results, i))),
+          );
+        }
       }
       return updated;
     }, fallback: 'Could not update the season.');

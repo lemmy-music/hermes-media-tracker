@@ -164,6 +164,32 @@ class PocketBaseClient {
     Map<String, String>? query,
     bool auth = false,
   }) async {
+    final decoded = await sendRaw(
+      method,
+      path,
+      body: body,
+      token: token,
+      query: query,
+      auth: auth,
+    );
+    if (decoded is Map) return decoded.cast<String, dynamic>();
+    return <String, dynamic>{};
+  }
+
+  /// Like [send], but returns the decoded JSON payload **as-is**.
+  ///
+  /// PocketBase answers `POST /api/batch` with a JSON **array** (one entry per
+  /// sub-request) while every other endpoint returns an object; [send] keeps
+  /// its `Map` contract for all existing callers, batch callers use this
+  /// method (or [sendBatch]) instead.
+  Future<dynamic> sendRaw(
+    String method,
+    String path, {
+    Map<String, dynamic>? body,
+    String? token,
+    Map<String, String>? query,
+    bool auth = false,
+  }) async {
     final resolvedToken = token ?? (auth ? _session?.token : null);
     if (auth && (resolvedToken == null || resolvedToken.isEmpty)) {
       throw const PocketBaseException(401, 'You are not signed in.');
@@ -180,16 +206,52 @@ class PocketBaseClient {
 
     final streamed = await _http.send(request).timeout(_timeout);
     final response = await http.Response.fromStream(streamed).timeout(_timeout);
-    return _decode(response);
+    return _decodeRaw(response);
   }
 
-  Map<String, dynamic> _decode(http.Response response) {
+  /// Sends [requests] through PocketBase's transactional batch endpoint
+  /// (`POST /api/batch`) and returns the per-sub-request results in order.
+  ///
+  /// Every entry of [requests] is `{"method": …, "url": "/api/…", "body": …}`
+  /// (omit `body` for DELETE); the server accepts at most 100 sub-requests.
+  /// A failing sub-request fails the **whole** batch — PocketBase then answers
+  /// 400 `{"message":"Batch transaction failed.","data":{"requests":{…}}}`
+  /// and nothing is written, which surfaces as a [PocketBaseException] whose
+  /// [PocketBaseException.data] carries that `requests` detail.
+  ///
+  /// A successful batch returns a list of `{"status": …, "body": …}` objects,
+  /// one per sub-request, in the order of [requests].
+  Future<List<Map<String, dynamic>>> sendBatch(
+    List<Map<String, dynamic>> requests, {
+    bool auth = true,
+  }) async {
+    final decoded = await sendRaw(
+      'POST',
+      'batch',
+      body: <String, dynamic>{'requests': requests},
+      auth: auth,
+    );
+    if (decoded is! List) {
+      throw const PocketBaseException(
+        0,
+        'The server returned an unexpected batch response.',
+      );
+    }
+    return <Map<String, dynamic>>[
+      for (final entry in decoded)
+        if (entry is Map)
+          entry.cast<String, dynamic>()
+        else
+          <String, dynamic>{},
+    ];
+  }
+
+  dynamic _decodeRaw(http.Response response) {
     final status = response.statusCode;
-    Map<String, dynamic>? parsed;
+    dynamic parsed;
     if (response.body.isNotEmpty) {
       try {
-        final decoded = jsonDecode(response.body);
-        if (decoded is Map) parsed = decoded.cast<String, dynamic>();
+        parsed = jsonDecode(response.body);
       } on FormatException {
         parsed = null;
       }
@@ -199,8 +261,9 @@ class PocketBaseClient {
       return parsed ?? <String, dynamic>{};
     }
 
-    final message = (parsed?['message'] as String?)?.trim();
-    final data = parsed?['data'];
+    final map = parsed is Map ? parsed.cast<String, dynamic>() : null;
+    final message = (map?['message'] as String?)?.trim();
+    final data = map?['data'];
     throw PocketBaseException(
       status,
       (message == null || message.isEmpty) ? 'HTTP $status' : message,

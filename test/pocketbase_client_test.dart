@@ -395,4 +395,174 @@ void main() {
       expect(client.userId, isNull);
     });
   });
+
+  group('batch / array responses', () {
+    test('sendRaw returns a JSON array as-is', () async {
+      final client = _client(
+        <http.Request>[],
+        (request) async => http.Response(
+          jsonEncode(<Map<String, dynamic>>[
+            <String, dynamic>{
+              'status': 200,
+              'body': <String, dynamic>{'id': 'ep-1'},
+            },
+          ]),
+          200,
+          request: request,
+          headers: <String, String>{'content-type': 'application/json'},
+        ),
+      );
+
+      final raw = await client.sendRaw('POST', 'batch');
+
+      expect(raw, isA<List<dynamic>>());
+      expect((raw as List).single, containsPair('status', 200));
+    });
+
+    test('send keeps its Map contract for a non-object payload', () async {
+      final client = _client(
+        <http.Request>[],
+        (request) async => http.Response(
+          jsonEncode(<Map<String, dynamic>>[
+            <String, dynamic>{'status': 200},
+          ]),
+          200,
+          request: request,
+          headers: <String, String>{'content-type': 'application/json'},
+        ),
+      );
+
+      expect(await client.send('POST', 'batch'), isEmpty);
+    });
+
+    test('sendBatch posts to /api/batch with the session token', () async {
+      final requests = <http.Request>[];
+      final client = _client(requests, (request) async {
+        return http.Response(
+          jsonEncode(<Map<String, dynamic>>[
+            <String, dynamic>{
+              'status': 200,
+              'body': <String, dynamic>{'id': 'ep-1'},
+            },
+            <String, dynamic>{'status': 204, 'body': null},
+          ]),
+          200,
+          request: request,
+          headers: <String, String>{'content-type': 'application/json'},
+        );
+      });
+      client.setSession(
+        const PocketBaseSession(token: 'jwt-1', userId: 'rec-1'),
+      );
+
+      final results = await client.sendBatch(<Map<String, dynamic>>[
+        <String, dynamic>{
+          'method': 'POST',
+          'url': '/api/collections/iwatched_episodes/records',
+          'body': <String, dynamic>{'name': 'Pilot'},
+        },
+        <String, dynamic>{
+          'method': 'DELETE',
+          'url': '/api/collections/iwatched_episodes/records/ep-1',
+        },
+      ]);
+
+      final request = requests.single;
+      expect(request.method, 'POST');
+      expect(request.url.toString(), 'https://pb.example/api/batch');
+      expect(request.headers['Authorization'], 'jwt-1');
+      expect(jsonDecode(request.body), <String, dynamic>{
+        'requests': <Map<String, dynamic>>[
+          <String, dynamic>{
+            'method': 'POST',
+            'url': '/api/collections/iwatched_episodes/records',
+            'body': <String, dynamic>{'name': 'Pilot'},
+          },
+          <String, dynamic>{
+            'method': 'DELETE',
+            'url': '/api/collections/iwatched_episodes/records/ep-1',
+          },
+        ],
+      });
+      expect(results, hasLength(2));
+      expect((results.first['body'] as Map)['id'], 'ep-1');
+      expect(results.last['status'], 204);
+    });
+
+    test('sendBatch requires a session and an array response', () async {
+      final unauthenticated = _client(
+        <http.Request>[],
+        (request) async => _json(request, <String, dynamic>{}),
+      );
+      await expectLater(
+        unauthenticated.sendBatch(<Map<String, dynamic>>[]),
+        throwsA(
+          isA<PocketBaseException>().having(
+            (e) => e.statusCode,
+            'statusCode',
+            401,
+          ),
+        ),
+      );
+
+      final objectClient = _client(
+        <http.Request>[],
+        (request) async => _json(request, <String, dynamic>{'ok': true}),
+      );
+      objectClient.setSession(
+        const PocketBaseSession(token: 'jwt-1', userId: 'rec-1'),
+      );
+      await expectLater(
+        objectClient.sendBatch(<Map<String, dynamic>>[]),
+        throwsA(
+          isA<PocketBaseException>().having(
+            (e) => e.message,
+            'message',
+            contains('unexpected batch response'),
+          ),
+        ),
+      );
+    });
+
+    test('a failed batch keeps the requests detail in data', () async {
+      final client = _client(
+        <http.Request>[],
+        (request) async => _json(request, <String, dynamic>{
+          'status': 400,
+          'message': 'Batch transaction failed.',
+          'data': <String, dynamic>{
+            'requests': <String, dynamic>{
+              '0': <String, dynamic>{
+                'code': 'batch_request_failed',
+                'response': <String, dynamic>{'status': 400},
+              },
+            },
+          },
+        }, status: 400),
+      );
+      client.setSession(
+        const PocketBaseSession(token: 'jwt-1', userId: 'rec-1'),
+      );
+
+      await expectLater(
+        client.sendBatch(<Map<String, dynamic>>[
+          <String, dynamic>{
+            'method': 'POST',
+            'url': '/api/collections/iwatched_episodes/records',
+            'body': <String, dynamic>{},
+          },
+        ]),
+        throwsA(
+          isA<PocketBaseException>()
+              .having((e) => e.statusCode, 'statusCode', 400)
+              .having((e) => e.message, 'message', 'Batch transaction failed.')
+              .having(
+                (e) => (e.data['requests'] as Map)['0'],
+                'data.requests.0',
+                containsPair('code', 'batch_request_failed'),
+              ),
+        ),
+      );
+    });
+  });
 }
