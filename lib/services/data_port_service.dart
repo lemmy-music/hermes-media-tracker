@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import '../models/episode.dart';
 import '../models/import_error.dart';
 import '../models/media_item.dart';
+import '../models/reading_log_entry.dart';
 import '../repositories/media_repository.dart';
 import 'download_helper.dart';
 
@@ -58,6 +59,7 @@ class ImportResult {
     this.itemsAdded = 0,
     this.itemsSkipped = 0,
     this.episodesAdded = 0,
+    this.readingLogAdded = 0,
     this.errors = 0,
     this.error,
   });
@@ -71,6 +73,9 @@ class ImportResult {
   /// Episodes inserted for the newly added items.
   final int episodesAdded;
 
+  /// Reading-log entries inserted for the newly added items.
+  final int readingLogAdded;
+
   /// Entries that could not be read or written.
   final int errors;
 
@@ -82,7 +87,8 @@ class ImportResult {
   @override
   String toString() =>
       'ImportResult(itemsAdded: $itemsAdded, itemsSkipped: $itemsSkipped, '
-      'episodesAdded: $episodesAdded, errors: $errors, error: $error)';
+      'episodesAdded: $episodesAdded, readingLogAdded: $readingLogAdded, '
+      'errors: $errors, error: $error)';
 }
 
 /// Loads the raw bytes of a picked file, or `null` when the user cancels.
@@ -93,8 +99,8 @@ typedef FileSaver = Future<bool> Function(String filename, Uint8List bytes);
 
 /// JSON export and import of the signed-in user's whole library.
 ///
-/// The export reads `media_items` + `episodes` (RLS restricts both to the
-/// owner) and writes a versioned JSON document:
+/// The export reads `media_items` + `episodes` + `reading_log` (RLS restricts
+/// all of them to the owner) and writes a versioned JSON document:
 ///
 /// ```json
 /// {
@@ -102,7 +108,8 @@ typedef FileSaver = Future<bool> Function(String filename, Uint8List bytes);
 ///   "version": 1,
 ///   "exportedAt": "2026-09-24T11:30:00Z",
 ///   "mediaItems": [ … ],
-///   "episodes": [ … ]
+///   "episodes": [ … ],
+///   "readingLog": [ … ]
 /// }
 /// ```
 ///
@@ -163,8 +170,9 @@ class DataPortService {
   /// an export is also a faithful snapshot of the database.
   Map<String, dynamic> buildExportMap(
     List<MediaItem> items,
-    List<Episode> episodes,
-  ) {
+    List<Episode> episodes, {
+    List<ReadingLogEntry> readingLog = const <ReadingLogEntry>[],
+  }) {
     return <String, dynamic>{
       'format': kExportFormat,
       'version': kExportVersion,
@@ -175,21 +183,28 @@ class DataPortService {
       'episodes': <Map<String, dynamic>>[
         for (final episode in episodes) episode.toMap(),
       ],
+      'readingLog': <Map<String, dynamic>>[
+        for (final entry in readingLog) entry.toMap(),
+      ],
     };
   }
 
   /// Pretty-printed JSON of [buildExportMap] — what actually lands in the
   /// file.
-  String buildExportJson(List<MediaItem> items, List<Episode> episodes) =>
-      const JsonEncoder.withIndent(
-        '  ',
-      ).convert(buildExportMap(items, episodes));
+  String buildExportJson(
+    List<MediaItem> items,
+    List<Episode> episodes, {
+    List<ReadingLogEntry> readingLog = const <ReadingLogEntry>[],
+  }) => const JsonEncoder.withIndent(
+    '  ',
+  ).convert(buildExportMap(items, episodes, readingLog: readingLog));
 
   /// Fetches the whole library and builds the export document.
   Future<Map<String, dynamic>> buildExportMapFromRepository() async {
     final items = await _repository.fetchAll();
     final episodes = await _repository.fetchAllEpisodes();
-    return buildExportMap(items, episodes);
+    final readingLog = await _repository.fetchReadingLog();
+    return buildExportMap(items, episodes, readingLog: readingLog);
   }
 
   /// Exports the library as a JSON file.
@@ -295,6 +310,11 @@ class DataPortService {
     if (data['episodes'] is! List) {
       throw const ImportFormatException(ImportErrorCode.missingEpisodes);
     }
+    // `readingLog` is optional (older exports have no such field), but when
+    // present it must be a list.
+    if (data.containsKey('readingLog') && data['readingLog'] is! List) {
+      throw const ImportFormatException(ImportErrorCode.invalidReadingLog);
+    }
   }
 
   /// Default picker: a single `*.json` file via `file_picker`.
@@ -331,6 +351,7 @@ class DataPortService {
   }) async {
     final rawItems = (data['mediaItems'] as List?) ?? const <Object?>[];
     final rawEpisodes = (data['episodes'] as List?) ?? const <Object?>[];
+    final rawReadingLog = (data['readingLog'] as List?) ?? const <Object?>[];
 
     try {
       if (overwrite) await _repository.deleteAll();
@@ -349,6 +370,7 @@ class DataPortService {
       var itemsAdded = 0;
       var itemsSkipped = 0;
       var episodesAdded = 0;
+      var readingLogAdded = 0;
       var errors = 0;
 
       // Old exported item id → new database id, so episodes can be re-linked.
@@ -416,10 +438,41 @@ class DataPortService {
         }
       }
 
+      // Reading-log entries are written one by one after the items. An entry
+      // whose item was skipped or failed is silently dropped — like episodes,
+      // it has nowhere to go. `logged_at` is preserved so the stats stay
+      // exact.
+      for (final raw in rawReadingLog) {
+        if (raw is! Map) {
+          errors++;
+          continue;
+        }
+        final ReadingLogEntry parsed;
+        try {
+          parsed = ReadingLogEntry.fromMap(Map<String, dynamic>.from(raw));
+        } catch (_) {
+          errors++;
+          continue;
+        }
+        final newItemId = idMap[parsed.mediaItemId];
+        if (newItemId == null) continue;
+        try {
+          await _repository.insertReadingLog(
+            mediaItemId: newItemId,
+            pages: parsed.pages,
+            loggedAt: parsed.loggedAt,
+          );
+          readingLogAdded++;
+        } catch (_) {
+          errors++;
+        }
+      }
+
       return ImportResult(
         itemsAdded: itemsAdded,
         itemsSkipped: itemsSkipped,
         episodesAdded: episodesAdded,
+        readingLogAdded: readingLogAdded,
         errors: errors,
       );
     } on MediaRepositoryException catch (error) {

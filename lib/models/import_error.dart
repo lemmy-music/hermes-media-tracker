@@ -25,6 +25,12 @@ enum ImportErrorCode {
 
   /// `episodes` is missing or not a list.
   missingEpisodes,
+
+  /// `readingLog` is present but not a list.
+  ///
+  /// The field itself is optional (older exports do not contain it), but a
+  /// present value of the wrong type is a corrupt file.
+  invalidReadingLog,
 }
 
 /// Thrown when a picked file is not a readable Media Tracker export.

@@ -129,10 +129,7 @@ class _SettingsSheet extends StatelessWidget {
             const Divider(height: 1),
             ListTile(
               leading: Icon(Icons.logout, color: cs.error),
-              title: Text(
-                strings.signOut,
-                style: TextStyle(color: cs.error),
-              ),
+              title: Text(strings.signOut, style: TextStyle(color: cs.error)),
               onTap: () {
                 // Grab the provider before the sheet (and its context) is gone.
                 final auth = context.read<AuthProvider>();
@@ -257,11 +254,8 @@ class _SettingsSheet extends StatelessWidget {
     messenger.showSnackBar(
       SnackBar(
         content: Text(
-          strings.importSummary(
-            result.itemsAdded,
-            result.itemsSkipped,
-            result.errors,
-          ),
+          '${strings.importSummary(result.itemsAdded, result.itemsSkipped, result.errors)}\n'
+          '${strings.importReadingLogSummary(result.readingLogAdded)}',
         ),
         duration: const Duration(seconds: 5),
       ),

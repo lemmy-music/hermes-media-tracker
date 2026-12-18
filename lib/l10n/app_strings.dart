@@ -579,6 +579,10 @@ class AppStrings {
     {'added': '$added', 'skipped': '$skipped', 'errors': '$errors'},
   );
 
+  /// Reading-log counter shown alongside [importSummary].
+  String importReadingLogSummary(int count) =>
+      _tParam('importReadingLogSummary', {'count': '$count'});
+
   /// Localized explanation for a file the import rejected.
   String importErrorMessage(ImportErrorCode code) => switch (code) {
     ImportErrorCode.emptyFile => _t('importErrorEmptyFile'),
@@ -588,6 +592,7 @@ class AppStrings {
     ImportErrorCode.unsupportedVersion => _t('importErrorUnsupportedVersion'),
     ImportErrorCode.missingMediaItems => _t('importErrorMissingMediaItems'),
     ImportErrorCode.missingEpisodes => _t('importErrorMissingEpisodes'),
+    ImportErrorCode.invalidReadingLog => _t('importErrorInvalidReadingLog'),
   };
 
   // ───────────────────────────────────────────────────────────────────────────
@@ -1010,6 +1015,7 @@ const Map<AppLanguage, Map<String, String>> _kStrings = {
     'importSummary':
         '{added} hinzugefügt, {skipped} übersprungen, '
         '{errors} Fehler',
+    'importReadingLogSummary': 'Lese-Log: {count} Einträge',
     'importErrorEmptyFile': 'Die Datei ist leer.',
     'importErrorInvalidJson': 'Die Datei enthält kein gültiges JSON.',
     'importErrorNotJsonObject':
@@ -1021,6 +1027,8 @@ const Map<AppLanguage, Map<String, String>> _kStrings = {
     'importErrorMissingMediaItems':
         'In der Datei fehlt die Liste der Medieneinträge.',
     'importErrorMissingEpisodes': 'In der Datei fehlt die Liste der Folgen.',
+    'importErrorInvalidReadingLog':
+        'Das Lese-Log in der Datei ist ungültig und muss eine Liste sein.',
     // detail meta
     'minutes': 'Min.',
     'seasonOne': '{count} Staffel',
@@ -1334,6 +1342,7 @@ const Map<AppLanguage, Map<String, String>> _kStrings = {
     'importUnknownError': 'Unknown error.',
     'ok': 'OK',
     'importSummary': '{added} added, {skipped} skipped, {errors} errors',
+    'importReadingLogSummary': 'Reading log: {count} entries',
     'importErrorEmptyFile': 'The file is empty.',
     'importErrorInvalidJson': 'The file does not contain valid JSON.',
     'importErrorNotJsonObject':
@@ -1345,6 +1354,8 @@ const Map<AppLanguage, Map<String, String>> _kStrings = {
     'importErrorMissingMediaItems':
         'The file is missing the list of media items.',
     'importErrorMissingEpisodes': 'The file is missing the list of episodes.',
+    'importErrorInvalidReadingLog':
+        'The reading log in the file is invalid and must be a list.',
     // detail meta
     'minutes': 'min',
     'seasonOne': '{count} season',
