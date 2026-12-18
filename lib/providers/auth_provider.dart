@@ -1,3 +1,5 @@
+import 'dart:math';
+
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -18,13 +20,11 @@ enum AuthStatus {
 /// Deliberately abstract: widgets can be exercised in widget tests without a
 /// live PocketBase backend (see `test/widget_test.dart`).
 ///
-/// Three ways in:
-///  * **Email code** (main flow): [requestEmailCode] mails a 6-digit code,
-///    [verifyEmailCode] redeems it for a session — entirely in the current
-///    browser/PWA context, no link that could open elsewhere.
-///  * **Password** (fallback): [signInWithPassword].
-///  * **Registration**: [register] creates the account with email + password
-///    (no confirmation link) and signs in right away.
+/// One way in: [requestEmailCode] makes sure the account exists and mails a
+/// 6-digit code, [verifyEmailCode] redeems it for a session — entirely in the
+/// current browser/PWA context, no password and no link that could open
+/// elsewhere. A new address becomes an account automatically once the code is
+/// confirmed.
 abstract class AuthProvider extends ChangeNotifier {
   AuthStatus get status;
 
@@ -37,6 +37,8 @@ abstract class AuthProvider extends ChangeNotifier {
 
   /// Requests a 6-digit sign-in code for [email].
   ///
+  /// Creates the account first if the address is new (tolerating "already
+  /// exists" / rate-limit responses), then asks PocketBase to mail the code.
   /// Returns `null` on success, otherwise a user-facing, localized error
   /// message. Success does **not** sign the user in — the code still has to be
   /// entered via [verifyEmailCode].
@@ -51,23 +53,6 @@ abstract class AuthProvider extends ChangeNotifier {
     required String email,
     required String code,
   });
-
-  /// Signs in with email + password (fallback when the code mail does not
-  /// arrive, and the way back in for accounts created before code login).
-  ///
-  /// Returns `null` on success, otherwise a user-facing, localized error
-  /// message.
-  Future<String?> signInWithPassword({
-    required String email,
-    required String password,
-  });
-
-  /// Creates an account with [email] and [password] and signs it in.
-  ///
-  /// PocketBase's default minimum password length is 8 characters. No
-  /// confirmation link is involved. Returns `null` on success, otherwise a
-  /// user-facing, localized error message.
-  Future<String?> register({required String email, required String password});
 
   /// Signs the current user out (clears the locally stored token; PocketBase
   /// has no server-side logout).
@@ -150,8 +135,23 @@ class PocketBaseAuthProvider extends AuthProvider {
 
   @override
   Future<String?> requestEmailCode(String email) async {
+    final trimmed = email.trim();
+    // PocketBase requires `password` + `passwordConfirm` when creating a
+    // record, even though password login is disabled. The app never shows or
+    // uses this random secret — the account is entered via the emailed code
+    // only, and stays unusable until the record is verified.
     try {
-      final otpId = await _client.requestOtp(email.trim());
+      await _client.register(email: trimmed, password: _generatePassword());
+    } on PocketBaseException {
+      // The account may already exist (400 `validation_not_unique`), the
+      // create may be rate limited (429) or rejected for another reason. All
+      // of these are harmless here: `request-otp` below decides whether the
+      // flow can continue.
+    } catch (_) {
+      // Transport failure: let the OTP request surface the network error.
+    }
+    try {
+      final otpId = await _client.requestOtp(trimmed);
       _pendingOtpId = otpId;
       return null;
     } on PocketBaseException catch (error) {
@@ -173,7 +173,10 @@ class PocketBaseAuthProvider extends AuthProvider {
       return _strings.authCodeExpired;
     }
     try {
-      final session = await _client.authWithOtp(otpId: otpId, otp: code.trim());
+      final session = await _client.authWithOtp(
+        otpId: otpId,
+        code: code.trim(),
+      );
       _pendingOtpId = null;
       await _establish(session, fallbackEmail: email);
       return null;
@@ -182,43 +185,6 @@ class PocketBaseAuthProvider extends AuthProvider {
     } catch (_) {
       return _strings.authNetworkError;
     }
-  }
-
-  @override
-  Future<String?> signInWithPassword({
-    required String email,
-    required String password,
-  }) async {
-    try {
-      final session = await _client.authWithPassword(
-        email: email.trim(),
-        password: password,
-      );
-      _pendingOtpId = null;
-      await _establish(session, fallbackEmail: email.trim());
-      return null;
-    } on PocketBaseException catch (error) {
-      return describeAuthError(error, strings: _strings);
-    } catch (_) {
-      return _strings.authNetworkError;
-    }
-  }
-
-  @override
-  Future<String?> register({
-    required String email,
-    required String password,
-  }) async {
-    try {
-      await _client.register(email: email.trim(), password: password);
-    } on PocketBaseException catch (error) {
-      return describeAuthError(error, strings: _strings);
-    } catch (_) {
-      return _strings.authNetworkError;
-    }
-    // Registration returns the new record without a session — sign in with
-    // the credentials that were just accepted (no confirmation link).
-    return signInWithPassword(email: email, password: password);
   }
 
   @override
@@ -282,17 +248,28 @@ class PocketBaseAuthProvider extends AuthProvider {
   }
 }
 
+/// Generates a random 32-character password (`[A-Za-z0-9]`) for the implicit
+/// account creation. Never shown to the user and never reused.
+String _generatePassword() {
+  const alphabet =
+      'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
+  final random = Random.secure();
+  return List<String>.generate(
+    32,
+    (_) => alphabet[random.nextInt(alphabet.length)],
+  ).join();
+}
+
 /// Maps a PocketBase failure to a friendly, user-facing message.
 ///
 /// The message is localized with [strings] (English by default) so the login
 /// screen can show it in the active language. Kept in one place so code
-/// request, code verification, password login and registration share the exact
-/// same wording and never drift apart.
+/// request and code verification share the exact same wording and never drift
+/// apart.
 ///
 /// Set [forCode] when the failure came from redeeming an email code: PocketBase
-/// answers an invalid/expired OTP with a generic 400 "Failed to authenticate."
-/// (no per-field validation data), so that case maps to the code wording
-/// instead of the password wording.
+/// answers an invalid/expired OTP with a generic 400 (no per-field validation
+/// data), so that case maps to the code wording.
 String describeAuthError(
   PocketBaseException error, {
   AppStrings strings = const AppStrings(AppLanguage.en),
@@ -309,39 +286,18 @@ String describeAuthError(
       message.contains('rate limit');
   if (isRateLimited) return strings.authRateLimited;
 
-  // Per-field validation errors from the record endpoints.
-  final emailInfo = error.validationFor('email');
-  if (emailInfo != null) {
-    if (error.validationCodeFor('email') == 'validation_not_unique') {
-      return strings.authEmailInUse;
-    }
-    return strings.emailInvalid;
-  }
-  final passwordInfo = error.validationFor('password');
-  if (passwordInfo != null) {
-    final code = error.validationCodeFor('password');
-    if (code == 'validation_length' ||
-        code == 'validation_min_text_constraint') {
-      return strings.passwordTooShort;
-    }
-    return strings.authGenericError;
-  }
+  // Per-field validation errors from the request endpoints.
+  if (error.validationFor('email') != null) return strings.emailInvalid;
   if (error.validationFor('otp') != null) return strings.authCodeInvalid;
 
+  // PocketBase answers a wrong and an expired code with the same message
+  // ("Invalid or expired OTP.") — treat that as an invalid code and only use
+  // the explicit expiry wording when the server names expiry alone.
+  if (message.contains('invalid or expired')) return strings.authCodeInvalid;
   if (message.contains('expired')) return strings.authCodeExpired;
 
   // A wrong / expired code comes back as a generic 400.
   if (forCode) return strings.authCodeInvalid;
-
-  // Wrong password (or unknown identity) comes back as 400 "Failed to
-  // authenticate." — never reveal which of the two was wrong.
-  if (message.contains('failed to authenticate')) {
-    return strings.authInvalidCredentials;
-  }
-
-  if (message.contains('disabled')) return strings.authSignupsDisabled;
-
-  if (error.isUnauthorized) return strings.authInvalidCredentials;
 
   return strings.authGenericError;
 }

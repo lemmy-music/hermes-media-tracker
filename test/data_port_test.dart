@@ -162,18 +162,6 @@ class _FakeAuth extends AuthProvider {
   }) async => null;
 
   @override
-  Future<String?> signInWithPassword({
-    required String email,
-    required String password,
-  }) async => null;
-
-  @override
-  Future<String?> register({
-    required String email,
-    required String password,
-  }) async => null;
-
-  @override
   Future<void> signOut() async {}
 }
 

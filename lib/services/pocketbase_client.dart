@@ -232,15 +232,19 @@ class PocketBaseClient {
     return otpId;
   }
 
-  /// Redeems the 6-digit [otp] belonging to [otpId] for a session.
+  /// Redeems the 6-digit [code] belonging to [otpId] for a session.
+  ///
+  /// PocketBase expects the code in the `password` field of the request body
+  /// (not `otp`) — sending it under any other name fails with a
+  /// `validation_required` error for `password`.
   Future<PocketBaseSession> authWithOtp({
     required String otpId,
-    required String otp,
+    required String code,
   }) async {
     final json = await send(
       'POST',
       'collections/$kPocketBaseUsersCollection/auth-with-otp',
-      body: <String, dynamic>{'otpId': otpId, 'otp': otp},
+      body: <String, dynamic>{'otpId': otpId, 'password': code},
     );
     return _sessionFrom(json);
   }

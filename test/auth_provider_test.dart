@@ -17,7 +17,7 @@ Map<String, dynamic> _authBody({
   String email = 'daniel@example.com',
 }) => <String, dynamic>{
   'token': 'jwt-token',
-  'record': <String, dynamic>{'id': 'rec-1', 'email': email, 'verified': false},
+  'record': <String, dynamic>{'id': 'rec-1', 'email': email, 'verified': true},
 };
 
 Map<String, dynamic> _errorBody({
@@ -54,6 +54,17 @@ PocketBaseAuthProvider _provider(
   return auth;
 }
 
+Map<String, dynamic> _validationNotUnique() => <String, dynamic>{
+  'status': 400,
+  'message': 'Failed to create record.',
+  'data': <String, dynamic>{
+    'email': <String, dynamic>{
+      'code': 'validation_not_unique',
+      'message': 'The email is invalid or already in use.',
+    },
+  },
+};
+
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues(<String, Object>{}));
 
@@ -63,38 +74,15 @@ void main() {
 
       expect(describeAuthError(error), contains('Too many requests'));
       expect(describeAuthError(error, strings: _de), _de.authRateLimited);
-    });
 
-    test('maps an already-used email to the email-in-use message', () {
-      const error = PocketBaseException(
-        400,
-        'Failed to create record.',
-        data: <String, dynamic>{
-          'email': <String, dynamic>{
-            'code': 'validation_not_unique',
-            'message': 'The email is invalid or already in use.',
-          },
-        },
+      const attempts = PocketBaseException(
+        429,
+        'Too many attempts, please try again later with a new OTP.',
       );
-
-      expect(describeAuthError(error), contains('already exists'));
-      expect(describeAuthError(error, strings: _de), _de.authEmailInUse);
-    });
-
-    test('maps a too-short password to the password message', () {
-      const error = PocketBaseException(
-        400,
-        'Failed to create record.',
-        data: <String, dynamic>{
-          'password': <String, dynamic>{
-            'code': 'validation_length',
-            'message': 'Must be at least 8 characters.',
-          },
-        },
+      expect(
+        describeAuthError(attempts, strings: _de, forCode: true),
+        _de.authRateLimited,
       );
-
-      expect(describeAuthError(error), contains('8 characters'));
-      expect(describeAuthError(error, strings: _de), _de.passwordTooShort);
     });
 
     test('maps an invalid email format to the email message', () {
@@ -113,22 +101,15 @@ void main() {
       expect(describeAuthError(error, strings: _de), _de.emailInvalid);
     });
 
-    test('localizes code vs password authentication failures', () {
-      const failure = PocketBaseException(400, 'Failed to authenticate.');
+    test('localizes a wrong or expired code', () {
+      const failure = PocketBaseException(400, 'Invalid or expired OTP.');
 
-      expect(
-        describeAuthError(failure, strings: _de),
-        _de.authInvalidCredentials,
-      );
       expect(
         describeAuthError(failure, strings: _de, forCode: true),
         _de.authCodeInvalid,
       );
-    });
 
-    test('localizes an expired code', () {
       const expired = PocketBaseException(400, 'The OTP has expired.');
-
       expect(
         describeAuthError(expired, strings: _de, forCode: true),
         _de.authCodeExpired,
@@ -145,9 +126,16 @@ void main() {
   });
 
   group('PocketBaseAuthProvider — email code', () {
-    test('requests a code and redeems it with the returned otpId', () async {
+    test('creates the account first and redeems the code', () async {
       final requests = <http.Request>[];
       final auth = _provider(requests, (request) async {
+        if (request.url.path.endsWith('/records')) {
+          return _response(request, <String, dynamic>{
+            'id': 'rec-1',
+            'email': 'daniel@example.com',
+            'verified': false,
+          });
+        }
         if (request.url.path.endsWith('/request-otp')) {
           return _response(request, <String, dynamic>{'otpId': 'otp-42'});
         }
@@ -169,9 +157,27 @@ void main() {
       expect(auth.status, AuthStatus.signedIn);
       expect(auth.email, 'daniel@example.com');
 
-      final otpRequest = requests.firstWhere(
-        (r) => r.url.path.endsWith('/request-otp'),
+      // Create comes first, then request-otp, then auth-with-otp.
+      expect(requests, hasLength(3));
+      final create = requests[0];
+      final otpRequest = requests[1];
+      final otpVerify = requests[2];
+
+      expect(create.method, 'POST');
+      expect(
+        create.url.toString(),
+        'https://pb.example/api/collections/iwatched_users/records',
       );
+      final createBody = jsonDecode(create.body) as Map<String, dynamic>;
+      expect(createBody['email'], 'daniel@example.com');
+      expect(createBody['emailVisibility'], isFalse);
+      // A random, never shown 32-char password is required by PocketBase even
+      // though password login is disabled.
+      final password = createBody['password'] as String;
+      expect(password, matches(RegExp(r'^[A-Za-z0-9]{32}$')));
+      expect(password.length, greaterThanOrEqualTo(8));
+      expect(createBody['passwordConfirm'], password);
+
       expect(otpRequest.method, 'POST');
       expect(
         otpRequest.url.toString(),
@@ -181,13 +187,14 @@ void main() {
         'email': 'daniel@example.com',
       });
 
-      final otpVerify = requests.firstWhere(
-        (r) => r.url.path.endsWith('/auth-with-otp'),
-      );
       expect(otpVerify.method, 'POST');
+      expect(
+        otpVerify.url.toString(),
+        'https://pb.example/api/collections/iwatched_users/auth-with-otp',
+      );
       expect(jsonDecode(otpVerify.body), <String, dynamic>{
         'otpId': 'otp-42',
-        'otp': '123456',
+        'password': '123456',
       });
 
       // The session is persisted for the next start.
@@ -197,6 +204,120 @@ void main() {
         prefs.getString(PocketBaseAuthProvider.emailKey),
         'daniel@example.com',
       );
+    });
+
+    test('uses a fresh random password for every create attempt', () async {
+      final requests = <http.Request>[];
+      final auth = _provider(requests, (request) async {
+        if (request.url.path.endsWith('/records')) {
+          return _response(request, <String, dynamic>{
+            'id': 'rec-1',
+            'email': 'daniel@example.com',
+          });
+        }
+        return _response(request, <String, dynamic>{'otpId': 'otp-1'});
+      });
+
+      await auth.requestEmailCode('daniel@example.com');
+      await auth.requestEmailCode('daniel@example.com');
+
+      final passwords = requests
+          .where((r) => r.url.path.endsWith('/records'))
+          .map((r) => (jsonDecode(r.body) as Map<String, dynamic>)['password'])
+          .cast<String>()
+          .toList();
+      expect(passwords, hasLength(2));
+      expect(passwords[0], isNot(passwords[1]));
+      for (final password in passwords) {
+        expect(password.length, 32);
+      }
+    });
+
+    test(
+      'tolerates an already existing account (validation_not_unique)',
+      () async {
+        final requests = <http.Request>[];
+        final auth = _provider(requests, (request) async {
+          if (request.url.path.endsWith('/records')) {
+            return _response(request, _validationNotUnique(), status: 400);
+          }
+          if (request.url.path.endsWith('/request-otp')) {
+            return _response(request, <String, dynamic>{'otpId': 'otp-7'});
+          }
+          return _response(request, _authBody());
+        });
+
+        final requestError = await auth.requestEmailCode('daniel@example.com');
+
+        expect(requestError, isNull);
+        expect(requests, hasLength(2));
+        expect(requests[0].url.path, endsWith('/records'));
+        expect(requests[1].url.path, endsWith('/request-otp'));
+
+        final verifyError = await auth.verifyEmailCode(
+          email: 'daniel@example.com',
+          code: '123456',
+        );
+        expect(verifyError, isNull);
+        expect(auth.status, AuthStatus.signedIn);
+      },
+    );
+
+    test(
+      'tolerates a rate-limited create (429) and still requests the code',
+      () async {
+        final requests = <http.Request>[];
+        final auth = _provider(requests, (request) async {
+          if (request.url.path.endsWith('/records')) {
+            return _response(
+              request,
+              _errorBody(status: 429, message: 'Too many requests.'),
+              status: 429,
+            );
+          }
+          if (request.url.path.endsWith('/request-otp')) {
+            return _response(request, <String, dynamic>{'otpId': 'otp-9'});
+          }
+          return _response(request, _authBody());
+        });
+
+        final requestError = await auth.requestEmailCode('daniel@example.com');
+
+        expect(requestError, isNull);
+        expect(requests, hasLength(2));
+        expect(requests[0].url.path, endsWith('/records'));
+        expect(requests[1].url.path, endsWith('/request-otp'));
+
+        final verifyError = await auth.verifyEmailCode(
+          email: 'daniel@example.com',
+          code: '123456',
+        );
+        expect(verifyError, isNull);
+        expect(auth.status, AuthStatus.signedIn);
+      },
+    );
+
+    test('reports a rate limit when requesting the code fails', () async {
+      final requests = <http.Request>[];
+      final auth = _provider(requests, (request) async {
+        if (request.url.path.endsWith('/records')) {
+          return _response(request, <String, dynamic>{
+            'id': 'rec-1',
+            'email': 'daniel@example.com',
+          });
+        }
+        return _response(
+          request,
+          _errorBody(status: 429, message: 'Too many requests.'),
+          status: 429,
+        );
+      }, language: AppLanguage.de);
+
+      final error = await auth.requestEmailCode('daniel@example.com');
+
+      expect(error, _de.authRateLimited);
+      expect(requests, hasLength(2));
+      expect(requests[1].url.path, endsWith('/request-otp'));
     });
 
     test('without a requested code it asks for a new one', () async {
@@ -214,14 +335,20 @@ void main() {
       expect(requests, isEmpty);
     });
 
-    test('a wrong code returns the localized code error', () async {
+    test('a wrong or expired code returns the localized code error', () async {
       final auth = _provider(<http.Request>[], (request) async {
+        if (request.url.path.endsWith('/records')) {
+          return _response(request, <String, dynamic>{
+            'id': 'rec-1',
+            'email': 'daniel@example.com',
+          });
+        }
         if (request.url.path.endsWith('/request-otp')) {
           return _response(request, <String, dynamic>{'otpId': 'otp-1'});
         }
         return _response(
           request,
-          _errorBody(status: 400, message: 'Failed to authenticate.'),
+          _errorBody(status: 400, message: 'Invalid or expired OTP.'),
           status: 400,
         );
       }, language: AppLanguage.de);
@@ -236,6 +363,42 @@ void main() {
       expect(auth.status, isNot(AuthStatus.signedIn));
     });
 
+    test(
+      'too many wrong codes returns the localized rate-limit error',
+      () async {
+        final auth = _provider(<http.Request>[], (request) async {
+          if (request.url.path.endsWith('/records')) {
+            return _response(request, <String, dynamic>{
+              'id': 'rec-1',
+              'email': 'daniel@example.com',
+            });
+          }
+          if (request.url.path.endsWith('/request-otp')) {
+            return _response(request, <String, dynamic>{'otpId': 'otp-1'});
+          }
+          return _response(
+            request,
+            _errorBody(
+              status: 429,
+              message:
+                  'Too many attempts, please try again later with a new '
+                  'OTP.',
+            ),
+            status: 429,
+          );
+        }, language: AppLanguage.de);
+
+        await auth.requestEmailCode('daniel@example.com');
+        final error = await auth.verifyEmailCode(
+          email: 'daniel@example.com',
+          code: '000000',
+        );
+
+        expect(error, _de.authRateLimited);
+        expect(auth.status, isNot(AuthStatus.signedIn));
+      },
+    );
+
     test('catches a network failure when requesting a code', () async {
       final auth = _provider(
         <http.Request>[],
@@ -247,146 +410,29 @@ void main() {
 
       expect(error, _de.authNetworkError);
     });
-  });
 
-  group('PocketBaseAuthProvider — password login', () {
-    test('signs in with email + password', () async {
-      final requests = <http.Request>[];
-      final auth = _provider(requests, (request) async {
-        return _response(request, _authBody());
-      });
-
-      final error = await auth.signInWithPassword(
-        email: 'daniel@example.com',
-        password: 'secret-password',
-      );
-
-      expect(error, isNull);
-      expect(auth.status, AuthStatus.signedIn);
-      expect(auth.email, 'daniel@example.com');
-
-      final login = requests.singleWhere(
-        (r) => r.url.path.endsWith('/auth-with-password'),
-      );
-      expect(login.method, 'POST');
-      expect(jsonDecode(login.body), <String, dynamic>{
-        'identity': 'daniel@example.com',
-        'password': 'secret-password',
-      });
-    });
-
-    test('wrong credentials return the localized error', () async {
-      final auth = _provider(
-        <http.Request>[],
-        (request) async => _response(
-          request,
-          _errorBody(status: 400, message: 'Failed to authenticate.'),
-          status: 400,
-        ),
-        language: AppLanguage.de,
-      );
-
-      final error = await auth.signInWithPassword(
-        email: 'daniel@example.com',
-        password: 'wrong',
-      );
-
-      expect(error, _de.authInvalidCredentials);
-      expect(auth.status, isNot(AuthStatus.signedIn));
-    });
-
-    test('maps a rate limit response', () async {
-      final auth = _provider(
-        <http.Request>[],
-        (request) async => _response(
-          request,
-          _errorBody(status: 429, message: 'Too many requests.'),
-          status: 429,
-        ),
-        language: AppLanguage.de,
-      );
-
-      final error = await auth.signInWithPassword(
-        email: 'daniel@example.com',
-        password: 'secret-password',
-      );
-
-      expect(error, _de.authRateLimited);
-    });
-  });
-
-  group('PocketBaseAuthProvider — registration', () {
-    test('creates the account and signs in right away', () async {
-      final requests = <http.Request>[];
-      final auth = _provider(requests, (request) async {
+    test('catches a network failure when verifying the code', () async {
+      final auth = _provider(<http.Request>[], (request) async {
         if (request.url.path.endsWith('/records')) {
           return _response(request, <String, dynamic>{
             'id': 'rec-1',
-            'email': 'new@example.com',
-            'verified': false,
+            'email': 'daniel@example.com',
           });
         }
-        return _response(request, _authBody(email: 'new@example.com'));
-      });
+        if (request.url.path.endsWith('/request-otp')) {
+          return _response(request, <String, dynamic>{'otpId': 'otp-1'});
+        }
+        throw http.ClientException('offline', request.url);
+      }, language: AppLanguage.de);
 
-      final error = await auth.register(
-        email: 'new@example.com',
-        password: 'secret-password',
-      );
-
-      expect(error, isNull);
-      expect(auth.status, AuthStatus.signedIn);
-      expect(auth.email, 'new@example.com');
-
-      final create = requests.firstWhere(
-        (r) => r.url.path.endsWith('/records'),
-      );
-      expect(create.method, 'POST');
-      expect(jsonDecode(create.body), <String, dynamic>{
-        'email': 'new@example.com',
-        'password': 'secret-password',
-        'passwordConfirm': 'secret-password',
-        'emailVisibility': false,
-      });
-
-      final login = requests.singleWhere(
-        (r) => r.url.path.endsWith('/auth-with-password'),
-      );
-      expect(jsonDecode(login.body)['identity'], 'new@example.com');
-    });
-
-    test('reports an already-used email without signing in', () async {
-      final requests = <http.Request>[];
-      final auth = _provider(
-        requests,
-        (request) async => _response(
-          request,
-          _errorBody(
-            status: 400,
-            message: 'Failed to create record.',
-            data: <String, dynamic>{
-              'email': <String, dynamic>{
-                'code': 'validation_not_unique',
-                'message': 'The email is invalid or already in use.',
-              },
-            },
-          ),
-          status: 400,
-        ),
-        language: AppLanguage.de,
-      );
-
-      final error = await auth.register(
+      await auth.requestEmailCode('daniel@example.com');
+      final error = await auth.verifyEmailCode(
         email: 'daniel@example.com',
-        password: 'secret-password',
+        code: '123456',
       );
 
-      expect(error, _de.authEmailInUse);
+      expect(error, _de.authNetworkError);
       expect(auth.status, isNot(AuthStatus.signedIn));
-      expect(
-        requests.where((r) => r.url.path.endsWith('/auth-with-password')),
-        isEmpty,
-      );
     });
   });
 
@@ -503,6 +549,15 @@ void main() {
         baseUrl: _base,
         httpClient: MockClient((request) async {
           requests.add(request);
+          if (request.url.path.endsWith('/records')) {
+            return _response(request, <String, dynamic>{
+              'id': 'rec-1',
+              'email': 'daniel@example.com',
+            });
+          }
+          if (request.url.path.endsWith('/request-otp')) {
+            return _response(request, <String, dynamic>{'otpId': 'otp-1'});
+          }
           return _response(request, _authBody());
         }),
       );
@@ -510,12 +565,14 @@ void main() {
       final auth = PocketBaseAuthProvider(client: client);
       addTearDown(auth.dispose);
 
-      final error = await auth.signInWithPassword(
+      final requestError = await auth.requestEmailCode('daniel@example.com');
+      expect(requestError, isNull);
+      final verifyError = await auth.verifyEmailCode(
         email: 'daniel@example.com',
-        password: 'secret-password',
+        code: '123456',
       );
+      expect(verifyError, isNull);
 
-      expect(error, isNull);
       // The data layer reads token + record id from the same client.
       expect(client.session?.token, 'jwt-token');
       expect(client.session?.userId, 'rec-1');

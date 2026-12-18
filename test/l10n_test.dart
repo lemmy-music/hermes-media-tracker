@@ -480,7 +480,7 @@ void main() {
     });
   });
 
-  group('login code (OTP) + password / registration strings', () {
+  group('login code (OTP) strings', () {
     const de = AppStrings(AppLanguage.de);
     const en = AppStrings(AppLanguage.en);
 
@@ -497,25 +497,10 @@ void main() {
         (de.resendEmail, en.resendEmail),
         (de.resendInSeconds(30), en.resendInSeconds(30)),
         (de.useDifferentEmail, en.useDifferentEmail),
-        (de.loginWithPassword, en.loginWithPassword),
-        (de.loginWithCode, en.loginWithCode),
-        (de.passwordLabel, en.passwordLabel),
-        (de.passwordHint, en.passwordHint),
-        (de.passwordRequired, en.passwordRequired),
-        (de.passwordTooShort, en.passwordTooShort),
-        (de.noAccountYet, en.noAccountYet),
-        (de.createAccount, en.createAccount),
-        (de.registering, en.registering),
-        (de.registerDetails, en.registerDetails),
-        (de.backToSignIn, en.backToSignIn),
-        (de.signingIn, en.signingIn),
         (de.authCodeInvalid, en.authCodeInvalid),
         (de.authCodeExpired, en.authCodeExpired),
         (de.authInputInvalid, en.authInputInvalid),
-        (de.authInvalidCredentials, en.authInvalidCredentials),
-        (de.authEmailInUse, en.authEmailInUse),
         (de.authRateLimited, en.authRateLimited),
-        (de.authSignupsDisabled, en.authSignupsDisabled),
         (de.authNetworkError, en.authNetworkError),
         (de.authGenericError, en.authGenericError),
         (de.signedInWithEmail, en.signedInWithEmail),
@@ -530,6 +515,13 @@ void main() {
     test('the resend countdown injects the seconds', () {
       expect(de.resendInSeconds(30), contains('30'));
       expect(en.resendInSeconds(30), contains('30'));
+    });
+
+    test('the code hint explains the automatic account creation', () {
+      expect(de.codeLoginDetails, contains('Konto'));
+      expect(de.codeLoginDetails, contains('automatisch'));
+      expect(en.codeLoginDetails, contains('account'));
+      expect(en.codeLoginDetails, contains('automatically'));
     });
   });
 }

@@ -463,44 +463,6 @@ class AppStrings {
   String resendInSeconds(int seconds) =>
       _tParam('resendIn', {'seconds': '$seconds'});
 
-  // ── login, password fallback + registration ────────────────────────────────
-
-  /// Link to the password login.
-  String get loginWithPassword => _t('loginWithPassword');
-
-  /// Link back to the email-code login.
-  String get loginWithCode => _t('loginWithCode');
-
-  /// Label of the password input.
-  String get passwordLabel => _t('passwordLabel');
-
-  /// Hint under / inside the password input (minimum length note).
-  String get passwordHint => _t('passwordHint');
-
-  /// Validation message for an empty password field.
-  String get passwordRequired => _t('passwordRequired');
-
-  /// Minimum password length not met (client-side and server-side).
-  String get passwordTooShort => _t('passwordTooShort');
-
-  /// Lead-in before the "create account" action.
-  String get noAccountYet => _t('noAccountYet');
-
-  /// Action that creates a new account (and the register button label).
-  String get createAccount => _t('createAccount');
-
-  /// Loading label while the account is being created.
-  String get registering => _t('registering');
-
-  /// Explanation shown on the registration view.
-  String get registerDetails => _t('registerDetails');
-
-  /// Link from the registration view back to the sign-in form.
-  String get backToSignIn => _t('backToSignIn');
-
-  /// Loading label while the password login is running.
-  String get signingIn => _t('signingIn');
-
   // ── auth errors (see `describeAuthError`) ──────────────────────────────────
 
   /// Wrong one-time code.
@@ -512,17 +474,8 @@ class AppStrings {
   /// The code field did not hold a six-digit code.
   String get authInputInvalid => _t('authInputInvalid');
 
-  /// Wrong email/password combination.
-  String get authInvalidCredentials => _t('authInvalidCredentials');
-
-  /// Registration with an email that already has an account.
-  String get authEmailInUse => _t('authEmailInUse');
-
   /// Rate limit hit on requesting or verifying.
   String get authRateLimited => _t('authRateLimited');
-
-  /// Sign-ups disabled server-side.
-  String get authSignupsDisabled => _t('authSignupsDisabled');
 
   /// The server could not be reached (offline / CORS / 5xx).
   String get authNetworkError => _t('authNetworkError');
@@ -962,8 +915,8 @@ const Map<AppLanguage, Map<String, String>> _kStrings = {
     'sendCode': 'Code senden',
     'codeLoginDetails':
         'Kein Passwort nötig: Wir senden dir einen 6-stelligen Code per '
-        'E-Mail. Das funktioniert für Konten, die du hier bereits angelegt '
-        'hast.',
+        'E-Mail. Neue Adressen werden automatisch als Konto angelegt und mit '
+        'dem Code bestätigt.',
     'checkInbox': 'Prüfe dein Postfach',
     'loginSentCodeTo':
         'Wir haben einen 6-stelligen Code an {email} gesendet. Gib ihn unten '
@@ -980,33 +933,12 @@ const Map<AppLanguage, Map<String, String>> _kStrings = {
     'checkingCode': 'Wird geprüft…',
     'resendEmail': 'E-Mail erneut senden',
     'resendIn': 'Erneut senden in {seconds}s',
-    // login: password fallback + registration
-    'loginWithPassword': 'Mit Passwort anmelden',
-    'loginWithCode': 'Mit E-Mail-Code anmelden',
-    'passwordLabel': 'Passwort',
-    'passwordHint': 'Mindestens 8 Zeichen',
-    'passwordRequired': 'Bitte gib dein Passwort ein.',
-    'passwordTooShort': 'Das Passwort muss mindestens 8 Zeichen lang sein.',
-    'noAccountYet': 'Noch kein Konto?',
-    'createAccount': 'Konto erstellen',
-    'registering': 'Konto wird erstellt…',
-    'registerDetails':
-        'Erstelle ein Konto mit E-Mail-Adresse und Passwort (mindestens 8 '
-        'Zeichen). Danach kannst du dich jederzeit auch mit einem E-Mail-Code '
-        'anmelden.',
-    'backToSignIn': 'Zurück zur Anmeldung',
-    'signingIn': 'Anmeldung läuft…',
     // auth errors
     'authCodeInvalid':
         'Der Code stimmt nicht. Bitte prüfe die Ziffern aus der E-Mail.',
     'authCodeExpired': 'Der Code ist abgelaufen. Bitte fordere einen neuen an.',
     'authInputInvalid': 'Bitte gib den 6-stelligen Code aus der E-Mail ein.',
-    'authInvalidCredentials': 'E-Mail-Adresse oder Passwort ist falsch.',
-    'authEmailInUse':
-        'Für diese E-Mail-Adresse gibt es bereits ein Konto. Melde dich '
-        'stattdessen an.',
     'authRateLimited': 'Zu viele Anfragen. Bitte warte ein paar Minuten.',
-    'authSignupsDisabled': 'Neue Registrierungen sind derzeit deaktiviert.',
     'authNetworkError':
         'Der Server ist nicht erreichbar. Prüfe deine Verbindung und versuch '
         'es erneut.',
@@ -1297,8 +1229,8 @@ const Map<AppLanguage, Map<String, String>> _kStrings = {
     'sending': 'Sending…',
     'sendCode': 'Send code',
     'codeLoginDetails':
-        'No password needed: we will email you a 6-digit code. This works for '
-        'accounts you have already created here.',
+        'No password needed: we will email you a 6-digit code. New addresses '
+        'automatically become an account, confirmed with the code.',
     'checkInbox': 'Check your inbox',
     'loginSentCodeTo':
         'We sent a 6-digit code to {email}. Enter it below to sign in.',
@@ -1314,34 +1246,13 @@ const Map<AppLanguage, Map<String, String>> _kStrings = {
     'checkingCode': 'Checking…',
     'resendEmail': 'Resend email',
     'resendIn': 'Resend in {seconds}s',
-    // login: password fallback + registration
-    'loginWithPassword': 'Sign in with password',
-    'loginWithCode': 'Sign in with email code',
-    'passwordLabel': 'Password',
-    'passwordHint': 'At least 8 characters',
-    'passwordRequired': 'Please enter your password.',
-    'passwordTooShort': 'The password must be at least 8 characters long.',
-    'noAccountYet': 'No account yet?',
-    'createAccount': 'Create account',
-    'registering': 'Creating account…',
-    'registerDetails':
-        'Create an account with your email address and a password (at least '
-        '8 characters). Afterwards you can also sign in with an email code at '
-        'any time.',
-    'backToSignIn': 'Back to sign in',
-    'signingIn': 'Signing in…',
     // auth errors
     'authCodeInvalid':
         'That code is not correct. Please check the digits from the email.',
     'authCodeExpired': 'The code has expired. Please request a new one.',
     'authInputInvalid': 'Please enter the 6-digit code from the email.',
-    'authInvalidCredentials': 'Incorrect email or password.',
-    'authEmailInUse':
-        'An account with this email address already exists. Please sign in '
-        'instead.',
     'authRateLimited':
         'Too many requests. Please wait a few minutes before trying again.',
-    'authSignupsDisabled': 'New sign-ups are currently disabled.',
     'authNetworkError':
         'Could not reach the server. Check your connection and try again.',
     'authGenericError': 'Sign-in failed. Please try again.',

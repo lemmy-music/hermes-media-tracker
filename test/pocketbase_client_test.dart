@@ -97,7 +97,7 @@ void main() {
       );
     });
 
-    test('authWithOtp posts otpId + otp and parses the session', () async {
+    test('authWithOtp posts otpId + password and parses the session', () async {
       final requests = <http.Request>[];
       final client = _client(
         requests,
@@ -111,14 +111,22 @@ void main() {
         }),
       );
 
-      final session = await client.authWithOtp(otpId: 'otp-123', otp: '123456');
+      final session = await client.authWithOtp(
+        otpId: 'otp-123',
+        code: '123456',
+      );
 
       expect(session.token, 'jwt-abc');
       expect(session.userId, 'rec-9');
       expect(session.email, 'daniel@example.com');
       final request = requests.single;
       expect(request.url.path, endsWith('/auth-with-otp'));
-      expect(jsonDecode(request.body), {'otpId': 'otp-123', 'otp': '123456'});
+      // PocketBase expects the code in `password` — NOT `otp` (sending `otp`
+      // fails with validation_required for `password`).
+      expect(jsonDecode(request.body), {
+        'otpId': 'otp-123',
+        'password': '123456',
+      });
     });
 
     test('authWithPassword uses identity + password', () async {
