@@ -19,7 +19,11 @@ import '../services/unload_guard.dart';
 /// Dark-Mode toggle, the language picker and the JSON export / import
 /// triggers.
 class SettingsButton extends StatelessWidget {
-  const SettingsButton({super.key});
+  const SettingsButton({super.key, this.dataPortService});
+
+  /// Overridable so widget tests can drive export/import with an injected
+  /// service (no browser download, no file picker).
+  final DataPortService? dataPortService;
 
   @override
   Widget build(BuildContext context) {
@@ -36,13 +40,16 @@ class SettingsButton extends StatelessWidget {
       showDragHandle: true,
       useSafeArea: true,
       constraints: const BoxConstraints(maxWidth: 560),
-      builder: (_) => const _SettingsSheet(),
+      builder: (_) => _SettingsSheet(dataPortService: dataPortService),
     );
   }
 }
 
 class _SettingsSheet extends StatelessWidget {
-  const _SettingsSheet();
+  const _SettingsSheet({this.dataPortService});
+
+  /// Injected by [SettingsButton] in tests; `null` in production.
+  final DataPortService? dataPortService;
 
   @override
   Widget build(BuildContext context) {
@@ -207,9 +214,9 @@ class _SettingsSheet extends StatelessWidget {
 
   Future<void> _exportData(BuildContext context) async {
     final strings = AppStrings.read(context);
-    final service = DataPortService(
-      repository: context.read<MediaRepository>(),
-    );
+    final service =
+        dataPortService ??
+        DataPortService(repository: context.read<MediaRepository>());
     final messenger = ScaffoldMessenger.of(context);
 
     _showProgress(messenger, strings.exporting);
@@ -220,6 +227,10 @@ class _SettingsSheet extends StatelessWidget {
     switch (result.status) {
       case ExportStatus.success:
         messenger.showSnackBar(SnackBar(content: Text(strings.exportDone)));
+        if (result.warningSeries > 0) {
+          if (!context.mounted) return;
+          await _showExportWarning(context, strings, result.warningSeries);
+        }
       case ExportStatus.cancelled:
         messenger.showSnackBar(
           SnackBar(content: Text(strings.exportCancelled)),
@@ -239,9 +250,9 @@ class _SettingsSheet extends StatelessWidget {
 
   Future<void> _importData(BuildContext context) async {
     final strings = AppStrings.read(context);
-    final service = DataPortService(
-      repository: context.read<MediaRepository>(),
-    );
+    final service =
+        dataPortService ??
+        DataPortService(repository: context.read<MediaRepository>());
 
     // 1. Pick & parse the file.
     Map<String, dynamic>? parsed;
@@ -311,7 +322,7 @@ class _SettingsSheet extends StatelessWidget {
     messenger.showSnackBar(
       SnackBar(
         content: Text(
-          '${strings.importSummary(result.itemsAdded, result.itemsSkipped, result.errors)}\n'
+          '${strings.importSummary(result.itemsAdded, result.itemsSkipped, result.episodesAdded, result.errors)}\n'
           '${strings.importReadingLogSummary(result.readingLogAdded)}',
         ),
         duration: const Duration(seconds: 5),
@@ -363,6 +374,33 @@ class _SettingsSheet extends StatelessWidget {
           FilledButton(
             onPressed: () => Navigator.pop(ctx),
             child: Text(okLabel),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// Warns that some series were exported without episode data: the file only
+  /// carries their series-level progress, not their per-episode watch state.
+  Future<void> _showExportWarning(
+    BuildContext context,
+    AppStrings strings,
+    int seriesCount,
+  ) {
+    return showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        icon: Icon(
+          Icons.info_outline,
+          color: Theme.of(ctx).colorScheme.primary,
+          size: 40,
+        ),
+        title: Text(strings.exportWarningTitle),
+        content: Text(strings.exportWarningMessage(seriesCount)),
+        actions: [
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: Text(strings.ok),
           ),
         ],
       ),

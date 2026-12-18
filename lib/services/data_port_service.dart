@@ -28,22 +28,37 @@ enum ExportStatus { success, cancelled, failure }
 /// Outcome of an export run.
 @immutable
 class ExportResult {
-  const ExportResult._(this.status, this.error);
+  const ExportResult._(this.status, this.error, this.warningSeries);
 
   /// The file was written / the download started.
-  const ExportResult.success() : this._(ExportStatus.success, null);
+  ///
+  /// [warningSeries] is the number of exported series that carry progress or
+  /// a status beyond `planned` but have **no** episode rows in the export — the
+  /// file can only restore their series-level progress, not their episode
+  /// state (see [exportWarningSeries]).
+  const ExportResult.success({int warningSeries = 0})
+    : this._(ExportStatus.success, null, warningSeries);
 
   /// The user dismissed the native save dialog — nothing was written.
-  const ExportResult.cancelled() : this._(ExportStatus.cancelled, null);
+  const ExportResult.cancelled() : this._(ExportStatus.cancelled, null, 0);
 
   /// The export could not be built or written; [error] holds the cause.
   const ExportResult.failure(Object error)
-    : this._(ExportStatus.failure, error);
+    : this._(ExportStatus.failure, error, 0);
 
   final ExportStatus status;
   final Object? error;
 
+  /// Exported series with tracking state but no episode rows (see
+  /// [ExportResult.success]); `0` for every non-success outcome.
+  final int warningSeries;
+
   bool get isSuccess => status == ExportStatus.success;
+
+  @override
+  String toString() =>
+      'ExportResult(status: ${status.name}, error: $error, '
+      'warningSeries: $warningSeries)';
 }
 
 /// Counters of one import run.
@@ -97,6 +112,41 @@ typedef FileBytesLoader = Future<Uint8List?> Function();
 /// Writes [bytes] to [filename]; `false` when the user cancels the dialog.
 typedef FileSaver = Future<bool> Function(String filename, Uint8List bytes);
 
+/// Number of exported **series** that carry tracking state (a status other
+/// than `planned` or a progress above 0 %) but have **no** episode rows in the
+/// export.
+///
+/// For those series the file only carries the series-level progress; their
+/// per-episode watch state cannot be restored from it. The UI warns about the
+/// count after a successful export (see [ExportResult.warningSeries]).
+///
+/// Pure and synchronous so it can be unit-tested without a repository.
+int exportWarningSeries(List<MediaItem> items, List<Episode> episodes) {
+  final withEpisodes = <String>{
+    for (final episode in episodes)
+      if (episode.mediaItemId.isNotEmpty) episode.mediaItemId,
+  };
+  var count = 0;
+  for (final item in items) {
+    if (item.kind != MediaKind.series) continue;
+    final tracked =
+        item.status != MediaStatus.planned || (item.progressPercent ?? 0) > 0;
+    if (!tracked) continue;
+    final id = item.id;
+    if (id == null || !withEpisodes.contains(id)) count++;
+  }
+  return count;
+}
+
+/// The raw library rows one export is built from.
+class _ExportData {
+  const _ExportData(this.items, this.episodes, this.readingLog);
+
+  final List<MediaItem> items;
+  final List<Episode> episodes;
+  final List<ReadingLogEntry> readingLog;
+}
+
 /// JSON export and import of the signed-in user's whole library.
 ///
 /// The export reads `media_items` + `episodes` + `reading_log` (RLS restricts
@@ -107,11 +157,16 @@ typedef FileSaver = Future<bool> Function(String filename, Uint8List bytes);
 ///   "format": "media-tracker-export",
 ///   "version": 1,
 ///   "exportedAt": "2026-09-24T11:30:00Z",
+///   "counts": { "mediaItems": 12, "episodes": 340, "readingLog": 5 },
 ///   "mediaItems": [ … ],
 ///   "episodes": [ … ],
 ///   "readingLog": [ … ]
 /// }
 /// ```
+///
+/// `counts` is informational only (import ignores unknown keys and derives
+/// everything from the lists themselves) — it makes a truncated export obvious
+/// when inspecting the file.
 ///
 /// The import re-creates the rows with **fresh** ids: the exported
 /// `id`/`user_id`/`created_at`/`updated_at` are never taken over, `user_id`
@@ -168,6 +223,10 @@ class DataPortService {
   /// Supabase. Items / episodes are serialised with their PostgREST column
   /// names (the same shape [MediaItem.fromMap] / [Episode.fromMap] read), so
   /// an export is also a faithful snapshot of the database.
+  ///
+  /// Besides the lists, the document carries a `counts` object
+  /// (`mediaItems` / `episodes` / `readingLog`) so a truncated export is
+  /// obvious from the file alone; the import ignores it.
   Map<String, dynamic> buildExportMap(
     List<MediaItem> items,
     List<Episode> episodes, {
@@ -177,6 +236,11 @@ class DataPortService {
       'format': kExportFormat,
       'version': kExportVersion,
       'exportedAt': _clock().toUtc().toIso8601String(),
+      'counts': <String, int>{
+        'mediaItems': items.length,
+        'episodes': episodes.length,
+        'readingLog': readingLog.length,
+      },
       'mediaItems': <Map<String, dynamic>>[
         for (final item in items) item.toMap(),
       ],
@@ -201,26 +265,44 @@ class DataPortService {
 
   /// Fetches the whole library and builds the export document.
   Future<Map<String, dynamic>> buildExportMapFromRepository() async {
+    final data = await _loadExportData();
+    return buildExportMap(
+      data.items,
+      data.episodes,
+      readingLog: data.readingLog,
+    );
+  }
+
+  /// Fetches the three collections of the signed-in user, once per export.
+  Future<_ExportData> _loadExportData() async {
     final items = await _repository.fetchAll();
     final episodes = await _repository.fetchAllEpisodes();
     final readingLog = await _repository.fetchReadingLog();
-    return buildExportMap(items, episodes, readingLog: readingLog);
+    return _ExportData(items, episodes, readingLog);
   }
 
   /// Exports the library as a JSON file.
   ///
   /// On **web** this starts a browser download (Blob + anchor); on **native**
-  /// platforms it opens a save dialog. Never throws.
+  /// platforms it opens a save dialog. On success the result carries the
+  /// number of series that were exported without episode data (see
+  /// [exportWarningSeries]) so the caller can warn the user. Never throws.
   Future<ExportResult> exportData() async {
     try {
-      final map = await buildExportMapFromRepository();
+      final data = await _loadExportData();
+      final map = buildExportMap(
+        data.items,
+        data.episodes,
+        readingLog: data.readingLog,
+      );
       final json = const JsonEncoder.withIndent('  ').convert(map);
       final bytes = Uint8List.fromList(utf8.encode(json));
       final filename = exportFileName(_clock());
       final saved = await _saveFile(filename, bytes);
-      return saved
-          ? const ExportResult.success()
-          : const ExportResult.cancelled();
+      if (!saved) return const ExportResult.cancelled();
+      return ExportResult.success(
+        warningSeries: exportWarningSeries(data.items, data.episodes),
+      );
     } catch (error) {
       return ExportResult.failure(error);
     }
@@ -344,7 +426,9 @@ class DataPortService {
   /// without external ids are always added.
   ///
   /// Never throws: per-entry problems are counted in [ImportResult.errors], a
-  /// hard failure is reported through [ImportResult.error].
+  /// hard failure is reported through [ImportResult.error]. Episodes are
+  /// written per media item (each in its own try/catch), so one failing series
+  /// only costs that series' episodes and never the rest of the import.
   Future<ImportResult> importData(
     Map<String, dynamic> data, {
     required bool overwrite,
@@ -407,9 +491,11 @@ class DataPortService {
         }
       }
 
-      // Episodes are collected and written in one batch. An episode whose
-      // parent was skipped or failed is skipped too — it has nowhere to go.
-      final toInsert = <Episode>[];
+      // Episodes are grouped by their (new) parent item and written one group
+      // per item, each in its own try/catch: one failing series must not drop
+      // the episodes of all the others. An episode whose parent was skipped or
+      // failed is skipped too — it has nowhere to go.
+      final groupedEpisodes = <String, List<Episode>>{};
       for (final raw in rawEpisodes) {
         if (raw is! Map) {
           errors++;
@@ -424,15 +510,17 @@ class DataPortService {
         }
         final newItemId = idMap[parsed.mediaItemId];
         if (newItemId == null) continue;
-        toInsert.add(parsed.asNew().copyWith(mediaItemId: newItemId));
+        groupedEpisodes
+            .putIfAbsent(newItemId, () => <Episode>[])
+            .add(parsed.asNew().copyWith(mediaItemId: newItemId));
       }
 
-      if (toInsert.isNotEmpty) {
+      for (final group in groupedEpisodes.values) {
         try {
-          final saved = await _repository.upsertEpisodes(toInsert);
+          final saved = await _repository.upsertEpisodes(group);
           // A repository may return the stored rows; fall back to the payload
           // size when a test double returns nothing.
-          episodesAdded = saved.isEmpty ? toInsert.length : saved.length;
+          episodesAdded += saved.isEmpty ? group.length : saved.length;
         } catch (_) {
           errors++;
         }

@@ -719,7 +719,17 @@ class LibraryProvider extends ChangeNotifier {
       _episodesLoaded.add(id);
       _episodesError.remove(id);
       _notify();
-      await _persistDerivedSafely(item, episodesFor(id));
+      // Fresh TMDB metadata carries no watch state (`watched` is only ever
+      // preserved from an already-known episode row). Persisting the derived
+      // fields here would overwrite stored series progress with 0 % — e.g. a
+      // completed series without stored episode rows dropped from 100 % to
+      // 0 %. Only derive when the loaded list actually contains a watched
+      // episode; every mutation path (setWatched, markSeasonWatched,
+      // resetSeason) still persists unconditionally.
+      final loaded = episodesFor(id);
+      if (loaded.any((episode) => episode.watched)) {
+        await _persistDerivedSafely(item, loaded);
+      }
     } on TmdbException catch (error) {
       _episodesError[id] = error.message;
     } on MediaRepositoryException catch (error) {

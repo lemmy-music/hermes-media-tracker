@@ -528,6 +528,15 @@ class AppStrings {
   /// Success feedback after a completed export.
   String get exportDone => _t('exportDone');
 
+  /// Title of the dialog that warns about series exported without episode
+  /// data.
+  String get exportWarningTitle => _t('exportWarningTitle');
+
+  /// Body of the export warning — `{count}` series had tracking state but no
+  /// stored episodes, so only their series progress is in the file.
+  String exportWarningMessage(int count) =>
+      _tParam('exportWarningMessage', {'count': '$count'});
+
   /// Title of the export error dialog.
   String get exportFailedTitle => _t('exportFailedTitle');
 
@@ -573,11 +582,14 @@ class AppStrings {
   String get ok => _t('ok');
 
   /// Result counter snack bar — `{added}` new, `{skipped}` already there,
-  /// `{errors}` could not be read.
-  String importSummary(int added, int skipped, int errors) => _tParam(
-    'importSummary',
-    {'added': '$added', 'skipped': '$skipped', 'errors': '$errors'},
-  );
+  /// `{episodes}` episodes written, `{errors}` could not be read.
+  String importSummary(int added, int skipped, int episodes, int errors) =>
+      _tParam('importSummary', {
+        'added': '$added',
+        'skipped': '$skipped',
+        'episodes': '$episodes',
+        'errors': '$errors',
+      });
 
   /// Reading-log counter shown alongside [importSummary].
   String importReadingLogSummary(int count) =>
@@ -981,6 +993,11 @@ const Map<AppLanguage, Map<String, String>> _kStrings = {
         'Bibliothek aus einer Sicherungsdatei wiederherstellen',
     'exporting': 'Daten werden exportiert…',
     'exportDone': 'Export abgeschlossen',
+    'exportWarningTitle': 'Hinweis zum Export',
+    'exportWarningMessage':
+        'Für {count} Serien ist kein Folgen-Stand gespeichert – exportiert '
+        'wurde nur der Serien-Fortschritt. Der Export enthält für diese Serien '
+        'keine Folgen.',
     'exportFailedTitle': 'Export fehlgeschlagen',
     'exportCancelled': 'Export abgebrochen',
     'importing': 'Daten werden importiert…',
@@ -1003,7 +1020,7 @@ const Map<AppLanguage, Map<String, String>> _kStrings = {
     'importUnknownError': 'Unbekannter Fehler.',
     'ok': 'OK',
     'importSummary':
-        '{added} hinzugefügt, {skipped} übersprungen, '
+        '{added} hinzugefügt, {skipped} übersprungen, {episodes} Folgen, '
         '{errors} Fehler',
     'importReadingLogSummary': 'Lese-Log: {count} Einträge',
     'importErrorEmptyFile': 'Die Datei ist leer.',
@@ -1299,6 +1316,10 @@ const Map<AppLanguage, Map<String, String>> _kStrings = {
     'dataImportSubtitle': 'Restore your library from a backup file',
     'exporting': 'Exporting your data…',
     'exportDone': 'Export complete',
+    'exportWarningTitle': 'Export note',
+    'exportWarningMessage':
+        'No episode data is stored for {count} series – only the series '
+        'progress was exported. The export contains no episodes for them.',
     'exportFailedTitle': 'Export failed',
     'exportCancelled': 'Export cancelled',
     'importing': 'Importing your data…',
@@ -1319,7 +1340,9 @@ const Map<AppLanguage, Map<String, String>> _kStrings = {
     'importFailedTitle': 'Import failed',
     'importUnknownError': 'Unknown error.',
     'ok': 'OK',
-    'importSummary': '{added} added, {skipped} skipped, {errors} errors',
+    'importSummary':
+        '{added} added, {skipped} skipped, {episodes} episodes, '
+        '{errors} errors',
     'importReadingLogSummary': 'Reading log: {count} entries',
     'importErrorEmptyFile': 'The file is empty.',
     'importErrorInvalidJson': 'The file does not contain valid JSON.',

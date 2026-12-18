@@ -118,6 +118,67 @@ void main() {
       expect(book.authors, <String>['Frank Herbert']);
       expect(book.progressPercent, 100);
     });
+
+    test('fails loudly when fewer records arrive than announced', () async {
+      final requests = <http.Request>[];
+      final client = pocketBaseTestClient(
+        requests,
+        (request) async => jsonResponse(
+          request,
+          pocketBaseList(<Map<String, dynamic>>[_movieRecord()], totalItems: 3),
+        ),
+      );
+
+      await expectLater(
+        MediaRepository(client).fetchAll(),
+        throwsA(
+          isA<MediaRepositoryException>()
+              .having(
+                (error) => error.message,
+                'message',
+                contains('Incomplete read: expected 3 records, got 1.'),
+              )
+              .having(
+                (error) => error.cause,
+                'cause',
+                isA<PocketBaseException>(),
+              ),
+        ),
+      );
+      expect(requests, hasLength(1));
+    });
+
+    test('a page loop that stops short also fails loudly', () async {
+      // The server announces two pages of two records, but the second page
+      // comes back empty — the shape a capped perPage produces.
+      final requests = <http.Request>[];
+      final client = pocketBaseTestClient(requests, (request) async {
+        final page = int.parse(request.url.queryParameters['page']!);
+        return jsonResponse(
+          request,
+          pocketBaseList(
+            page == 1
+                ? <Map<String, dynamic>>[_movieRecord()]
+                : const <Map<String, dynamic>>[],
+            page: page,
+            totalItems: 2,
+            totalPages: 2,
+          ),
+        );
+      });
+
+      await expectLater(
+        MediaRepository(client).fetchAllEpisodes(),
+        throwsA(
+          isA<MediaRepositoryException>().having(
+            (error) => error.message,
+            'message',
+            contains('Incomplete read: expected 2 records, got 1.'),
+          ),
+        ),
+      );
+      expect(requests, hasLength(2));
+    });
   });
 
   group('MediaRepository.fetchById', () {

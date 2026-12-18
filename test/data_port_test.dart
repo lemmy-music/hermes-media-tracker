@@ -3,6 +3,7 @@ import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:media_tracker/l10n/app_language.dart';
@@ -17,6 +18,7 @@ import 'package:media_tracker/providers/settings_provider.dart';
 import 'package:media_tracker/providers/theme_provider.dart';
 import 'package:media_tracker/repositories/media_repository.dart';
 import 'package:media_tracker/services/data_port_service.dart';
+import 'package:media_tracker/widgets/settings_button.dart';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // fakes
@@ -33,6 +35,8 @@ class _FakeRepository extends MediaRepository {
     this.failDeleteAll = false,
     this.failInsert = false,
     this.failUpsert = false,
+    this.failUpsertMediaItemIds = const <String>{},
+    this.returnEmptyUpsert = false,
     this.failInsertReadingLog = false,
   }) : items = List<MediaItem>.of(items ?? const <MediaItem>[]),
        episodes = List<Episode>.of(episodes ?? const <Episode>[]),
@@ -47,6 +51,13 @@ class _FakeRepository extends MediaRepository {
   bool failDeleteAll;
   bool failInsert;
   bool failUpsert;
+
+  /// Media-item ids whose episode batch fails — the other items still import.
+  final Set<String> failUpsertMediaItemIds;
+
+  /// When `true`, [upsertEpisodes] returns an empty list (a test double that
+  /// does not echo the stored rows).
+  final bool returnEmptyUpsert;
   bool failInsertReadingLog;
 
   int _idCounter = 0;
@@ -131,7 +142,10 @@ class _FakeRepository extends MediaRepository {
   @override
   Future<List<Episode>> upsertEpisodes(List<Episode> episodes) async {
     upsertBatches.add(List<Episode>.of(episodes));
-    if (failUpsert) {
+    if (failUpsert ||
+        episodes.any(
+          (episode) => failUpsertMediaItemIds.contains(episode.mediaItemId),
+        )) {
       throw const MediaRepositoryException('Could not save the episodes.');
     }
     final saved = <Episode>[];
@@ -140,7 +154,7 @@ class _FakeRepository extends MediaRepository {
       this.episodes.add(stored);
       saved.add(stored);
     }
-    return saved;
+    return returnEmptyUpsert ? const <Episode>[] : saved;
   }
 }
 
@@ -189,6 +203,8 @@ MediaItem _series({
   String id = 'item-1',
   String tmdbId = '705',
   String title = 'Dark',
+  MediaStatus status = MediaStatus.inProgress,
+  double? progress = 40,
 }) => MediaItem(
   id: id,
   kind: MediaKind.series,
@@ -196,8 +212,8 @@ MediaItem _series({
   externalSource: 'tmdb',
   externalId: tmdbId,
   totalSeasons: 1,
-  status: MediaStatus.inProgress,
-  progressPercent: 40,
+  status: status,
+  progressPercent: progress,
   createdAt: DateTime.utc(2026, 1, 1),
   updatedAt: DateTime.utc(2026, 1, 2),
 );
@@ -240,6 +256,43 @@ Matcher _throwsCode(ImportErrorCode code) => throwsA(
   isA<ImportFormatException>().having((error) => error.code, 'code', code),
 );
 
+/// Minimal provider tree around the settings gear, with an injected
+/// [DataPortService] so export/import never touch a browser or file picker.
+Future<void> _pumpSettingsShell(
+  WidgetTester tester,
+  DataPortService service, {
+  AppLanguage language = AppLanguage.en,
+}) async {
+  final settings = SettingsProvider(initial: language);
+  await tester.pumpWidget(
+    MultiProvider(
+      providers: [
+        ChangeNotifierProvider<ThemeProvider>(create: (_) => ThemeProvider()),
+        ChangeNotifierProvider<SettingsProvider>.value(value: settings),
+        ChangeNotifierProvider<AuthProvider>.value(value: _FakeAuth()),
+      ],
+      child: MaterialApp(
+        home: Scaffold(
+          appBar: AppBar(actions: [SettingsButton(dataPortService: service)]),
+        ),
+      ),
+    ),
+  );
+  await tester.pumpAndSettle();
+}
+
+Future<void> _openSheetAndExport(
+  WidgetTester tester,
+  String exportLabel,
+) async {
+  await tester.tap(find.byIcon(Icons.settings));
+  await tester.pumpAndSettle();
+  final row = find.text(exportLabel);
+  await tester.ensureVisible(row);
+  await tester.tap(row);
+  await tester.pumpAndSettle();
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // tests
 // ─────────────────────────────────────────────────────────────────────────────
@@ -260,6 +313,11 @@ void main() {
       expect(map['exportedAt'], '2026-09-24T11:30:00.000Z');
       expect(map['mediaItems'], hasLength(1));
       expect(map['episodes'], hasLength(2));
+      expect(map['counts'], <String, int>{
+        'mediaItems': 1,
+        'episodes': 2,
+        'readingLog': 0,
+      });
 
       final item = (map['mediaItems'] as List).single as Map<String, dynamic>;
       expect(item['id'], 'item-1');
@@ -286,6 +344,11 @@ void main() {
       expect(map['mediaItems'], isEmpty);
       expect(map['episodes'], isEmpty);
       expect(map['readingLog'], isEmpty);
+      expect(map['counts'], <String, int>{
+        'mediaItems': 0,
+        'episodes': 0,
+        'readingLog': 0,
+      });
     });
 
     test('writes the reading log rows with PostgREST column names', () {
@@ -301,6 +364,11 @@ void main() {
 
       final log = map['readingLog'] as List;
       expect(log, hasLength(2));
+      expect(map['counts'], <String, int>{
+        'mediaItems': 1,
+        'episodes': 0,
+        'readingLog': 2,
+      });
       final first = log.first as Map<String, dynamic>;
       expect(first['id'], 'log-1');
       expect(first['user_id'], 'user-old');
@@ -393,6 +461,92 @@ void main() {
       final result = await service.exportData();
       expect(result.status, ExportStatus.failure);
       expect(result.error, isNotNull);
+      expect(result.warningSeries, 0);
+    });
+
+    test('counts series that have progress but no episode rows', () {
+      const movie = MediaItem(
+        id: 'movie-1',
+        kind: MediaKind.movie,
+        title: 'Inception',
+        status: MediaStatus.completed,
+        progressPercent: 100,
+      );
+      final items = [
+        _series(id: 'tracked-no-rows'),
+        _series(
+          id: 'completed-no-rows',
+          status: MediaStatus.completed,
+          progress: 100,
+        ),
+        _series(
+          id: 'dropped-no-rows',
+          status: MediaStatus.dropped,
+          progress: 0,
+        ),
+        _series(id: 'progress-only', status: MediaStatus.planned, progress: 10),
+        _series(
+          id: 'planned-no-rows',
+          status: MediaStatus.planned,
+          progress: 0,
+        ),
+        _series(
+          id: 'planned-null',
+          status: MediaStatus.planned,
+          progress: null,
+        ),
+        _series(id: 'has-rows'),
+        movie,
+      ];
+      final episodes = [
+        _episode(id: 'ep-has-rows', mediaItemId: 'has-rows'),
+        _episode(id: 'ep-movie', mediaItemId: 'movie-1'),
+      ];
+
+      expect(exportWarningSeries(items, episodes), 4);
+    });
+
+    test('exportWarningSeries is zero when every tracked series has rows', () {
+      expect(
+        exportWarningSeries(
+          [_series(id: 'item-1')],
+          [_episode(mediaItemId: 'item-1')],
+        ),
+        0,
+      );
+      expect(exportWarningSeries(const <MediaItem>[], const <Episode>[]), 0);
+    });
+
+    test(
+      'exportData reports the warning count of series without episodes',
+      () async {
+        final repository = _FakeRepository(
+          items: [
+            _series(id: 'no-rows'),
+            _series(id: 'with-rows'),
+            _series(id: 'planned', status: MediaStatus.planned, progress: 0),
+          ],
+          episodes: [_episode(mediaItemId: 'with-rows')],
+        );
+        final service = _service(repository, fileSaver: (_, _) async => true);
+
+        final result = await service.exportData();
+
+        expect(result.isSuccess, isTrue);
+        expect(result.warningSeries, 1);
+        expect(result.toString(), contains('warningSeries: 1'));
+      },
+    );
+
+    test('exportData has no warning when all series carry episodes', () async {
+      final repository = _FakeRepository(
+        items: [_series()],
+        episodes: [_episode()],
+      );
+      final service = _service(repository, fileSaver: (_, _) async => true);
+      final result = await service.exportData();
+      expect(result.isSuccess, isTrue);
+      expect(result.warningSeries, 0);
     });
   });
 
@@ -574,6 +728,30 @@ void main() {
       expect(result.errors, 0);
       expect(repository.readingLogInserts, isEmpty);
     });
+
+    test(
+      'ignores the informational counts and unknown top-level keys',
+      () async {
+        final export = <String, dynamic>{
+          ..._service(
+            _FakeRepository(),
+          ).buildExportMap([_series()], [_episode()]),
+          'counts': <String, dynamic>{'mediaItems': 99, 'episodes': 0},
+          'someFutureField': true,
+        };
+        final repository = _FakeRepository();
+
+        final result = await _service(
+          repository,
+        ).importData(export, overwrite: false);
+
+        // The lists decide what is imported, never the `counts` object.
+        expect(result.isSuccess, isTrue);
+        expect(result.itemsAdded, 1);
+        expect(result.episodesAdded, 1);
+        expect(result.errors, 0);
+      },
+    );
   });
 
   group('import — writing the data', () {
@@ -693,13 +871,85 @@ void main() {
       };
       expect(byExternal.keys, containsAll(<String>['1', '2']));
 
-      final batch = repository.upsertBatches.single;
+      // Episodes are written per media item, each in its own batch.
+      expect(repository.upsertBatches, hasLength(2));
       final watchState = <String, bool>{
-        for (final episode in batch) episode.mediaItemId: episode.watched,
+        for (final batch in repository.upsertBatches)
+          for (final episode in batch) episode.mediaItemId: episode.watched,
       };
       expect(watchState[byExternal['1']!.id], isTrue);
       expect(watchState[byExternal['2']!.id], isFalse);
+      for (final batch in repository.upsertBatches) {
+        expect(
+          batch.map((episode) => episode.mediaItemId).toSet(),
+          hasLength(1),
+        );
+      }
     });
+
+    test(
+      'one failing series batch does not drop the other series episodes',
+      () async {
+        final export = _service(_FakeRepository()).buildExportMap(
+          [
+            _series(id: 'old-a', tmdbId: '1', title: 'A'),
+            _series(id: 'old-b', tmdbId: '2', title: 'B'),
+          ],
+          [
+            _episode(id: 'ep-a1', mediaItemId: 'old-a'),
+            _episode(id: 'ep-a2', mediaItemId: 'old-a'),
+            _episode(id: 'ep-b', mediaItemId: 'old-b'),
+          ],
+        );
+        // The first inserted item gets `new-1`; its episode write fails.
+        final repository = _FakeRepository(
+          failUpsertMediaItemIds: const <String>{'new-1'},
+        );
+
+        final result = await _service(
+          repository,
+        ).importData(export, overwrite: false);
+
+        expect(result.isSuccess, isTrue);
+        expect(result.itemsAdded, 2);
+        // Only the failing series counts as an error…
+        expect(result.errors, 1);
+        // …and the other series' episode still arrives.
+        expect(result.episodesAdded, 1);
+        expect(repository.episodes, hasLength(1));
+        expect(repository.episodes.single.mediaItemId, 'new-2');
+        expect(repository.upsertBatches.map((batch) => batch.length), <int>[
+          2,
+          1,
+        ]);
+      },
+    );
+
+    test(
+      'falls back to the group size when upsertEpisodes returns no rows',
+      () async {
+        final export = _service(_FakeRepository()).buildExportMap(
+          [
+            _series(id: 'old-a', tmdbId: '1', title: 'A'),
+            _series(id: 'old-b', tmdbId: '2', title: 'B'),
+          ],
+          [
+            _episode(id: 'ep-a1', mediaItemId: 'old-a'),
+            _episode(id: 'ep-a2', mediaItemId: 'old-a'),
+            _episode(id: 'ep-b', mediaItemId: 'old-b'),
+          ],
+        );
+        final repository = _FakeRepository(returnEmptyUpsert: true);
+
+        final result = await _service(
+          repository,
+        ).importData(export, overwrite: false);
+
+        expect(result.isSuccess, isTrue);
+        expect(result.errors, 0);
+        expect(result.episodesAdded, 3);
+      },
+    );
 
     test('counts bad rows as errors instead of crashing', () async {
       final repository = _FakeRepository();
@@ -914,10 +1164,29 @@ void main() {
     });
 
     test('the summary string injects the counters', () {
-      expect(en.importSummary(12, 3, 0), '12 added, 3 skipped, 0 errors');
       expect(
-        de.importSummary(12, 3, 0),
-        '12 hinzugefügt, 3 übersprungen, 0 Fehler',
+        en.importSummary(12, 3, 40, 0),
+        '12 added, 3 skipped, 40 episodes, 0 errors',
+      );
+      expect(
+        de.importSummary(12, 3, 40, 0),
+        '12 hinzugefügt, 3 übersprungen, 40 Folgen, 0 Fehler',
+      );
+    });
+
+    test('the export warning names the count in both languages', () {
+      expect(de.exportWarningTitle, 'Hinweis zum Export');
+      expect(en.exportWarningTitle, 'Export note');
+      expect(
+        de.exportWarningMessage(2),
+        'Für 2 Serien ist kein Folgen-Stand gespeichert – exportiert wurde nur '
+        'der Serien-Fortschritt. Der Export enthält für diese Serien keine '
+        'Folgen.',
+      );
+      expect(
+        en.exportWarningMessage(2),
+        'No episode data is stored for 2 series – only the series progress '
+        'was exported. The export contains no episodes for them.',
       );
     });
 
@@ -942,6 +1211,8 @@ void main() {
         (de.dataImportSubtitle, en.dataImportSubtitle),
         (de.exporting, en.exporting),
         (de.exportDone, en.exportDone),
+        (de.exportWarningTitle, en.exportWarningTitle),
+        (de.exportWarningMessage(3), en.exportWarningMessage(3)),
         (de.exportFailedTitle, en.exportFailedTitle),
         (de.exportCancelled, en.exportCancelled),
         (de.importing, en.importing),
@@ -1002,6 +1273,73 @@ void main() {
 
       expect(find.text('Daten exportieren'), findsOneWidget);
       expect(find.text('Daten importieren'), findsOneWidget);
+    });
+  });
+
+  group('settings sheet export warning', () {
+    testWidgets('warns in a dialog when a series has no episode data', (
+      tester,
+    ) async {
+      final repository = _FakeRepository(items: [_series()]);
+      final service = _service(repository, fileSaver: (_, _) async => true);
+      await _pumpSettingsShell(tester, service);
+
+      await _openSheetAndExport(tester, 'Export data');
+
+      expect(find.byType(AlertDialog), findsOneWidget);
+      expect(find.text('Export note'), findsOneWidget);
+      expect(
+        find.text(
+          'No episode data is stored for 1 series – only the series progress '
+          'was exported. The export contains no episodes for them.',
+        ),
+        findsOneWidget,
+      );
+
+      await tester.tap(find.widgetWithText(FilledButton, 'OK'));
+      await tester.pumpAndSettle();
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(find.text('Export complete'), findsOneWidget);
+    });
+
+    testWidgets('shows the German warning copy', (tester) async {
+      final repository = _FakeRepository(
+        items: [
+          _series(id: 'a'),
+          _series(id: 'b', tmdbId: '706'),
+        ],
+      );
+      final service = _service(repository, fileSaver: (_, _) async => true);
+      await _pumpSettingsShell(tester, service, language: AppLanguage.de);
+
+      await _openSheetAndExport(tester, 'Daten exportieren');
+
+      expect(find.byType(AlertDialog), findsOneWidget);
+      expect(find.text('Hinweis zum Export'), findsOneWidget);
+      expect(
+        find.text(
+          'Für 2 Serien ist kein Folgen-Stand gespeichert – exportiert wurde '
+          'nur der Serien-Fortschritt. Der Export enthält für diese Serien '
+          'keine Folgen.',
+        ),
+        findsOneWidget,
+      );
+    });
+
+    testWidgets('shows no dialog when every series has episodes', (
+      tester,
+    ) async {
+      final repository = _FakeRepository(
+        items: [_series()],
+        episodes: [_episode()],
+      );
+      final service = _service(repository, fileSaver: (_, _) async => true);
+      await _pumpSettingsShell(tester, service);
+
+      await _openSheetAndExport(tester, 'Export data');
+
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(find.text('Export complete'), findsOneWidget);
     });
   });
 }

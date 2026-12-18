@@ -111,6 +111,13 @@ class MediaRepository {
 
   /// Reads **every** record of [collection] matching [filter], newest [sort]
   /// first, walking all pages (`perPage` is capped at 500 server-side).
+  ///
+  /// The `totalItems` of the first response is checked against what actually
+  /// arrived: if fewer records came back than the server announced (a capped
+  /// page size, a truncated page loop), the read throws a
+  /// [PocketBaseException] instead of silently returning a short list. A
+  /// silently truncated read cost a user ~5000 episodes in the Supabase era —
+  /// a wrong list must fail loudly, app-wide.
   Future<List<Map<String, dynamic>>> _fetchRecords(
     String collection, {
     String? filter,
@@ -119,6 +126,7 @@ class MediaRepository {
     const perPage = 500;
     final records = <Map<String, dynamic>>[];
     var page = 1;
+    int? totalItems;
     while (true) {
       final json = await client.send(
         'GET',
@@ -131,6 +139,7 @@ class MediaRepository {
         },
         auth: true,
       );
+      if (page == 1) totalItems = jsonInt(json['totalItems']);
       final items = json['items'];
       if (items is List) {
         for (final item in items) {
@@ -140,6 +149,13 @@ class MediaRepository {
       final totalPages = jsonInt(json['totalPages']) ?? 1;
       if (items is! List || items.isEmpty || page >= totalPages) break;
       page++;
+    }
+    if (totalItems != null && records.length < totalItems) {
+      throw PocketBaseException(
+        0,
+        'Incomplete read: expected $totalItems records, '
+        'got ${records.length}.',
+      );
     }
     return records;
   }

@@ -55,6 +55,11 @@ http.Response jsonResponse(
 );
 
 /// PocketBase list envelope for one page of [items].
+///
+/// `totalItems` defaults to this page's row count; tests that simulate a
+/// multi-page or a **truncated** read pass the server's announced total
+/// explicitly (the repository compares it with what actually arrived and
+/// throws on a short read).
 Map<String, dynamic> pocketBaseList(
   List<Map<String, dynamic>> items, {
   int page = 1,

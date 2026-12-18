@@ -524,4 +524,28 @@ void main() {
       expect(en.codeLoginDetails, contains('automatically'));
     });
   });
+
+  group('export/import hardening strings', () {
+    const de = AppStrings(AppLanguage.de);
+    const en = AppStrings(AppLanguage.en);
+
+    test('the export warning exists in both languages and names the count', () {
+      expect(de.exportWarningTitle, 'Hinweis zum Export');
+      expect(en.exportWarningTitle, 'Export note');
+      expect(de.exportWarningMessage(3), contains('3 Serien'));
+      expect(en.exportWarningMessage(3), contains('3 series'));
+      expect(de.exportWarningMessage(3), isNot(en.exportWarningMessage(3)));
+    });
+
+    test('the import summary includes the episode count', () {
+      expect(
+        de.importSummary(1, 2, 30, 4),
+        '1 hinzugefügt, 2 übersprungen, 30 Folgen, 4 Fehler',
+      );
+      expect(
+        en.importSummary(1, 2, 30, 4),
+        '1 added, 2 skipped, 30 episodes, 4 errors',
+      );
+    });
+  });
 }

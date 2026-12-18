@@ -755,7 +755,7 @@ void main() {
 
   group('LibraryProvider.ensureEpisodes (lazy load)', () {
     test(
-      'first call loads from TMDB and persists, second is a no-op',
+      'first call loads from TMDB, second is a no-op, nothing is derived',
       () async {
         final repo = _FakeRepo(items: [_series()]);
         final tmdb = _FakeSeriesTmdb(episodesBySeason: {0: 2, 1: 3, 2: 4});
@@ -773,12 +773,60 @@ void main() {
         expect(repo.episodes, hasLength(7));
         expect(provider.episodesFor('series-1'), hasLength(7));
         expect(provider.seasonsFor('series-1'), <int>[1, 2]);
-        // The derived (empty) progress was persisted.
-        expect(repo.trackingWrites.last['progress_percent'], 0);
+        // Fresh TMDB metadata has no watch state, so no derived progress is
+        // written (a stored progress must never be reset to 0 %).
+        expect(repo.trackingWrites, isEmpty);
 
         await provider.ensureEpisodes(provider.items.single);
         expect(tmdb.fetchTvCount, 1);
         expect(repo.episodeFetchCount, 1);
+      },
+    );
+
+    test(
+      'a fresh TMDB load keeps the stored progress of a series without rows',
+      () async {
+        final repo = _FakeRepo(
+          items: [_series(status: MediaStatus.completed, percent: 100)],
+        );
+        final tmdb = _FakeSeriesTmdb(episodesBySeason: const <int, int>{1: 3});
+        final provider = _provider(repo, tmdb, now: now);
+        await provider.load();
+
+        await provider.ensureEpisodes(provider.items.single);
+
+        // The episode metadata landed…
+        expect(repo.episodeMetadataUpserts, hasLength(1));
+        expect(repo.episodes, hasLength(3));
+        expect(provider.episodesFor('series-1'), hasLength(3));
+        // …but the stored 100 % / completed was left untouched (no derived
+        // write at all).
+        expect(repo.trackingWrites, isEmpty);
+        final item = provider.itemById('series-1')!;
+        expect(item.status, MediaStatus.completed);
+        expect(item.progressPercent, 100);
+      },
+    );
+
+    test(
+      'a TMDB reload with watched episodes still derives status/progress',
+      () async {
+        final repo = _FakeRepo(
+          items: [_series()],
+          episodes: _storedEpisodes(3, watched: 3),
+        );
+        // TMDB now knows a fourth episode: the preserved watch state must
+        // re-derive 3 of 4 (75 %, in progress) instead of sticking at 100 %.
+        final tmdb = _FakeSeriesTmdb(episodesBySeason: const <int, int>{1: 4});
+        final provider = _provider(repo, tmdb, now: now);
+        await provider.load();
+        await provider.ensureEpisodes(provider.items.single);
+
+        await provider.refreshEpisodes(provider.items.single);
+
+        expect(repo.trackingWrites, hasLength(2));
+        expect(repo.trackingWrites.last['progress_percent'], 75);
+        expect(repo.trackingWrites.last['status'], 'in_progress');
       },
     );
 
