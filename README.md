@@ -39,11 +39,11 @@ Series status and progress are **derived** from the checked episodes (e.g. 10/19
 - *Over time* (1 / 6 / 12 months / all time): completions per period (movies and books by completion date, series by each watched episode), **watch time** in hours (episode + movie runtimes) and **pages read**.
 - Pages come from an actual **reading log** (see below), not an estimate.
 
-**Backup** — export the whole library (items, episodes, watch state) as versioned JSON, and import it back in *merge* or *overwrite* mode.
+**Backup** — export the whole library (items, episodes, watch state and the reading log) as versioned JSON, and import it back in *merge* or *overwrite* mode.
 
 **Language** — German / English toggle (German is the default). Switching updates the UI, TMDB metadata and search language, and re-fetches stored metadata — including episode titles and descriptions.
 
-**Per-user data** — email sign-in (a **magic link**, a **pasted magic link**, *or* the **one-time code** from the same email); every row is scoped to its owner through Postgres Row Level Security, so nothing is readable or writable without an authenticated session. Multiple people can use the same deployment, each with a completely separate library. Besides tapping the link, the second login step accepts a **pasted link** — or the numeric code — because **iOS isolates storage between Safari and a homescreen-PWA**, so a link opened in another context never lands in the PWA the app is used in. Pasting the link (or typing the code) redeems the token **in the app's own context**. Pasting works even on the Supabase free tier, where the mail template cannot be changed to include the code.
+**Per-user data** — passwordless sign-in: enter your e-mail, get a **6-digit code**, type it in — done. New addresses automatically become an account and are verified by that same code (no password, no confirmation link, no separate "register" step). The backend is a self-hosted [PocketBase](https://pocketbase.io/) instance; every collection enforces `user_id = @request.auth.id` via API rules, so nothing is readable or writable without an authenticated session and each app account only ever sees its own rows. The iwatched instance gets its **own auth collection** (`iwatched_users`), separate from any other app on the same PocketBase.
 
 ---
 
@@ -52,7 +52,7 @@ Series status and progress are **derived** from the checked episodes (e.g. 10/19
 | Layer | Choice |
 |---|---|
 | App | Flutter (Dart 3), Material 3, `provider` for state, `fl_chart` for charts |
-| Backend | Supabase — Postgres, Auth (magic link + pasted link / email code), Row Level Security |
+| Backend | Self-hosted **PocketBase** (SQLite) — e-mail-code auth (6-digit OTP) + owner-only API rules, batch API |
 | Metadata | TMDB (movies/series), OpenLibrary (books) |
 | Hosting | GitHub Pages, deployed by GitHub Actions on every push |
 
@@ -62,26 +62,28 @@ Series status and progress are **derived** from the checked episodes (e.g. 10/19
 
 ### Data model
 
-Three tables in Supabase (see [`supabase/migrations/`](supabase/migrations)):
+Four collections in PocketBase (see [`pb_migrations/`](pb_migrations) on the backend host; the old `supabase/` folder is kept for history only):
 
-- **`media_items`** — one row per tracked title. Holds the metadata snapshot (title, year, overview, poster, external id, runtime) *and* the tracking state (status, progress, timestamps). Books additionally use `authors`, `total_pages`, `isbn`; series use `total_seasons`, `total_episodes`.
-- **`episodes`** — per-episode watch state for series (`season_number`, `episode_number`, `watched`, `watched_at`) plus lazily cached TMDB metadata (name, overview, air date, still, runtime). Unique per `(media_item_id, season_number, episode_number)`; deleted with their parent via `ON DELETE CASCADE`.
-- **`reading_log`** — signed page deltas per book (`pages`, `logged_at`). Every commit of a book's page position writes one entry (a correction downwards logs a negative value), which is what makes "pages read per period" exact. The migration backfills already-completed books so past periods stay accurate.
+- **`iwatched_users`** — auth collection (e-mail only, password login deliberately disabled). Sign-in and sign-up are the same flow: request a 6-digit code, enter it, the account is verified and signed in. `authRule = verified = true` keeps unverified sign-up attempts unusable; a cron hook deletes abandoned unverified records after 24 h.
+- **`iwatched_media_items`** — one record per tracked title. Holds the metadata snapshot (title, year, overview, poster, external id, runtime) *and* the tracking state (status, progress, timestamps). Books additionally use `authors`, `total_pages`, `isbn`; series use `total_seasons`, `total_episodes`.
+- **`iwatched_episodes`** — per-episode watch state for series (`season_number`, `episode_number`, `watched`, `watched_at`) plus lazily cached TMDB metadata (name, overview, air date, still, runtime). Unique per `(media_item_id, season_number, episode_number)`; deleted with their parent (`cascadeDelete` on the relation).
+- **`iwatched_reading_log`** — signed page deltas per book (`pages`, `logged_at`). Every commit of a book's page position writes one entry (a correction downwards logs a negative value), which is what makes "pages read per period" exact.
 
-All three tables have RLS enabled with owner-only policies (`auth.uid() = user_id`); the `anon` role has no table privileges at all.
+API rules on all three data collections restrict every list/view/update/delete to `user_id = @request.auth.id` and only allow creates carrying the caller's own `user_id` — the PocketBase equivalent of the old owner-only RLS. The app writes bulk data (episode upserts, deletes) through PocketBase's transactional **batch API** (≤100 operations per request).
 
 ### Layout
 
 ```
 lib/
-├── config/        app configuration (Supabase project, TMDB token)
+├── config/        app configuration (PocketBase URL, TMDB token)
 ├── l10n/          German/English string maps
 ├── models/        MediaItem, Episode, ReadingLogEntry, TMDB + OpenLibrary models
 ├── providers/     auth, settings, library; pure rules (tracking, series, theme)
-├── repositories/  Supabase CRUD
+├── repositories/  PocketBase REST CRUD (batch writes, paging, row normalisation)
 ├── screens/       library, search, media detail, login, stats
-├── services/      TMDB + OpenLibrary clients, ISBN parsing, library filter,
-│                  stats calculator, export/import, download helper
+├── services/      PocketBase client, TMDB + OpenLibrary clients, ISBN parsing,
+│                  library filter, stats calculator, export/import, download +
+│                  unload guard helpers
 └── widgets/       shared UI (library list view + category banners, settings sheet,
                    media tiles, detail sheets, auth gate)
 ```
@@ -103,12 +105,12 @@ flutter pub get
 flutter run -d chrome --dart-define=TMDB_TOKEN=YOUR_TMDB_TOKEN
 ```
 
-- The **Supabase project URL and publishable key** are compiled-in defaults in `lib/config/app_config.dart`. They are public by design (they ship in every web bundle; RLS is what protects the data), so no setup is needed to run the app.
+- The **PocketBase backend URL** is a compiled-in default in `lib/config/app_config.dart` (`https://backend.lemmy.homes`); override it with `--dart-define=POCKETBASE_URL=…` (e.g. `http://192.168.2.10:8090` for local development). There is no API key in the client — PocketBase protects each collection with API rules (owner-only, authenticated) instead.
 - The **TMDB token** is *not* committed. It is injected at build time through a `dart-define` (GitHub Actions passes the `TMDB_TOKEN` repository secret). Without it the app degrades gracefully: search shows a configuration hint instead of results.
 
-### Database
+### Backend
 
-Apply the migrations in [`supabase/migrations/`](supabase/migrations) in order via the Supabase SQL Editor. See [`supabase/README.md`](supabase/README.md) for the auth and URL configuration.
+The backend is a self-hosted PocketBase instance (stack `pocketbase` on the Docker host, `pb_data` + `pb_migrations` + `pb_hooks` bind-mounted). Schema changes live as versioned migrations in `pb_migrations/` and are applied automatically on start; `pb_hooks/iwatched_cleanup.pb.js` deletes abandoned unverified accounts. SMTP (Resend) and rate limits are configured in PocketBase's settings. The legacy `supabase/` folder is kept for history only — the app no longer talks to Supabase.
 
 ### Checks
 
@@ -153,6 +155,11 @@ Pushing to `main` triggers [`.github/workflows/build-web.yml`](.github/workflows
 | 12 | Premium category banners with cover artwork | ✅ |
 | 13 | Email-code sign-in next to the magic link (iOS PWA fix) | ✅ |
 | 14 | Sign in by **pasting the magic link** (the real iOS-PWA fix) | ✅ |
+| 15 | List title follows the filter; search hits ranked by popularity | ✅ |
+| 16 | JSON export/import covers the reading log too | ✅ |
+| 17 | Backend moved from Supabase to a self-hosted **PocketBase** (own `iwatched_*` collections, owner-only API rules, versioned migrations) | ✅ |
+| 18 | **Passwordless e-mail-code auth**: sign-up and sign-in are one flow (6-digit code verifies the account), password login removed, unverified accounts gated + auto-cleaned | ✅ |
+| 19 | **Fast import**: episode lookups once per series, batch API for writes/deletes, browser unload guard while import/export runs | ✅ |
 
 Detailed vision, decisions and known limitations: [`PROJECT.md`](PROJECT.md).
 
@@ -172,7 +179,7 @@ Detailed vision, decisions and known limitations: [`PROJECT.md`](PROJECT.md).
 - **An ISBN lookup stores the *work* key while showing *edition* metadata** (ISBNs identify a specific printing). This is what lets an ISBN add dedup against a normal title search; the trade-off is that two editions of the same work count as one entry.
 - **Reading history** starts from the reading-log migration: the backfill covers already-completed books, but pages read in a book that was in progress at that moment were never recorded.
 - **The ISBN barcode scanner is deferred** — `mobile_scanner` is a camera plugin that cannot run in the Flutter-web test loop; the web app ships the text-input path instead.
-- **The email-code path needs a Supabase mail-template change.** Supabase only includes the 6-digit code in the sign-in mail when the project's template contains `{{ .Token }}`, and **editing the mail template is not available on the free tier**. On this deployment only the **link** is therefore usable — tap it, or (on a homescreen-PWA) **copy and paste it** into the app (Phase 14). The code field stays in place so the path works unchanged if the project is ever upgraded.
-- **A magic-link token is single-use.** The pasted link must be the *unopened* link straight from the mail; once a link (or its token) has been redeemed, a fresh mail is required.
+- **Login depends on e-mail delivery.** Sign-in/sign-up codes are sent through the backend's SMTP provider (Resend). If mail is unavailable, no new code can be issued — existing sessions stay valid (1-year token, refreshed on every app start). The sign-up endpoint is rate-limited per IP and unverified accounts are deleted after 24 hours.
+- **A large JSON import is not resumable.** The import runs in the browser tab; it is batched (fast, ~1 s for 1,000 episodes) and guarded against accidental reload/close while running, but a deliberate hard reload aborts it — simply run "overwrite" import again.
 
 Secrets are never committed; API tokens are injected at build time.
