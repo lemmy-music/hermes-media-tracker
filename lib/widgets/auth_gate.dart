@@ -12,9 +12,8 @@ import 'metadata_refresh_reporter.dart';
 
 /// Decides what the user sees based on the current [AuthProvider] state.
 ///
-/// Rebuilds automatically whenever `onAuthStateChange` fires, which is what
-/// makes the web redirect after a magic-link click land on the app instead of
-/// the login screen.
+/// Rebuilds automatically whenever the provider notifies (sign-in, sign-out,
+/// restored session).
 class AuthGate extends StatelessWidget {
   const AuthGate({super.key});
 
@@ -52,9 +51,9 @@ class _StartupScreen extends StatelessWidget {
             const SizedBox(height: 16),
             Text(
               context.strings.loadingLibrary,
-              style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                    color: cs.onSurfaceVariant,
-                  ),
+              style: Theme.of(
+                context,
+              ).textTheme.bodyMedium?.copyWith(color: cs.onSurfaceVariant),
             ),
           ],
         ),

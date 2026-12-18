@@ -29,7 +29,7 @@ Future<void> main() async {
 
   // Localized auth error messages follow the settings language — read lazily
   // so a later language switch is picked up.
-  final authProvider = SupabaseAuthProvider(
+  final authProvider = PocketBaseAuthProvider(
     language: () => settingsProvider.language,
   );
   // Restore the persisted session in the background; the AuthGate shows a

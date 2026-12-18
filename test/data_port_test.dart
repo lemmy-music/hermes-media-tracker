@@ -153,7 +153,7 @@ class _FakeAuth extends AuthProvider {
   String? get email => 'me@example.com';
 
   @override
-  Future<String?> sendMagicLink(String email) async => null;
+  Future<String?> requestEmailCode(String email) async => null;
 
   @override
   Future<String?> verifyEmailCode({
@@ -162,8 +162,16 @@ class _FakeAuth extends AuthProvider {
   }) async => null;
 
   @override
-  Future<String?> verifyEmailLinkToken({required String tokenHash}) async =>
-      null;
+  Future<String?> signInWithPassword({
+    required String email,
+    required String password,
+  }) async => null;
+
+  @override
+  Future<String?> register({
+    required String email,
+    required String password,
+  }) async => null;
 
   @override
   Future<void> signOut() async {}

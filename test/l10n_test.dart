@@ -20,7 +20,7 @@ void main() {
       expect(de.addAsWatched, 'Schon gesehen');
       expect(de.alreadyInLibrary, 'Bereits in deiner Bibliothek');
       expect(de.libraryEmptyTitle, 'Deine Bibliothek ist leer');
-      expect(de.sendMagicLink, 'Anmelde-Link senden');
+      expect(de.sendCode, 'Code senden');
       expect(de.checkInbox, 'Prüfe dein Postfach');
     });
 
@@ -47,7 +47,7 @@ void main() {
       expect(en.addToWatchlist, 'Add to watchlist');
       expect(en.addAsWatched, 'Mark as watched');
       expect(en.alreadyInLibrary, 'Already in your library');
-      expect(en.sendMagicLink, 'Send magic link');
+      expect(en.sendCode, 'Send code');
     });
 
     test('plural helpers agree with their count', () {
@@ -155,11 +155,11 @@ void main() {
 
   test('parameterized strings inject the value', () {
     expect(
-      AppStrings(AppLanguage.en).sentLinkTo('me@example.com'),
+      AppStrings(AppLanguage.en).sentCodeTo('me@example.com'),
       contains('me@example.com'),
     );
     expect(
-      AppStrings(AppLanguage.de).sentLinkTo('me@example.com'),
+      AppStrings(AppLanguage.de).sentCodeTo('me@example.com'),
       contains('me@example.com'),
     );
   });
@@ -480,29 +480,45 @@ void main() {
     });
   });
 
-  group('login code (OTP) strings', () {
+  group('login code (OTP) + password / registration strings', () {
     const de = AppStrings(AppLanguage.de);
     const en = AppStrings(AppLanguage.en);
 
     test('every new string exists in both languages', () {
       final pairs = <(String, String)>[
+        (de.sendCode, en.sendCode),
+        (de.codeLoginDetails, en.codeLoginDetails),
+        (de.codeExpiryNote, en.codeExpiryNote),
         (de.codeLabel, en.codeLabel),
         (de.codeHint, en.codeHint),
+        (de.codeInputHint, en.codeInputHint),
         (de.signIn, en.signIn),
         (de.checkingCode, en.checkingCode),
         (de.resendEmail, en.resendEmail),
         (de.resendInSeconds(30), en.resendInSeconds(30)),
-        (de.linkOrCodeHint, en.linkOrCodeHint),
-        (de.pasteLinkHint, en.pasteLinkHint),
+        (de.useDifferentEmail, en.useDifferentEmail),
+        (de.loginWithPassword, en.loginWithPassword),
+        (de.loginWithCode, en.loginWithCode),
+        (de.passwordLabel, en.passwordLabel),
+        (de.passwordHint, en.passwordHint),
+        (de.passwordRequired, en.passwordRequired),
+        (de.passwordTooShort, en.passwordTooShort),
+        (de.noAccountYet, en.noAccountYet),
+        (de.createAccount, en.createAccount),
+        (de.registering, en.registering),
+        (de.registerDetails, en.registerDetails),
+        (de.backToSignIn, en.backToSignIn),
+        (de.signingIn, en.signingIn),
         (de.authCodeInvalid, en.authCodeInvalid),
         (de.authCodeExpired, en.authCodeExpired),
-        (de.authLinkInvalid, en.authLinkInvalid),
-        (de.authLinkExpired, en.authLinkExpired),
         (de.authInputInvalid, en.authInputInvalid),
+        (de.authInvalidCredentials, en.authInvalidCredentials),
+        (de.authEmailInUse, en.authEmailInUse),
         (de.authRateLimited, en.authRateLimited),
         (de.authSignupsDisabled, en.authSignupsDisabled),
         (de.authNetworkError, en.authNetworkError),
         (de.authGenericError, en.authGenericError),
+        (de.signedInWithEmail, en.signedInWithEmail),
       ];
       for (final (german, english) in pairs) {
         expect(german.trim(), isNotEmpty);

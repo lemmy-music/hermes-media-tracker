@@ -429,27 +429,26 @@ class AppStrings {
   String get emailRequired => _t('emailRequired');
   String get emailInvalid => _t('emailInvalid');
   String get sending => _t('sending');
-  String get sendMagicLink => _t('sendMagicLink');
-  String get magicLinkDetails => _t('magicLinkDetails');
+  String get sendCode => _t('sendCode');
+  String get codeLoginDetails => _t('codeLoginDetails');
   String get checkInbox => _t('checkInbox');
-  String get linkExpiryNote => _t('linkExpiryNote');
+  String get codeExpiryNote => _t('codeExpiryNote');
   String get useDifferentEmail => _t('useDifferentEmail');
 
-  /// "We sent a sign-in link to the given address…".
-  String sentLinkTo(String email) => _tParam('loginSentTo', {'email': email});
+  /// "We sent a 6-digit code to the given address…".
+  String sentCodeTo(String email) =>
+      _tParam('loginSentCodeTo', {'email': email});
 
-  // ── login, step 2: magic link **or** email code ────────────────────────────
+  // ── login, step 2: 6-digit email code ───────────────────────────────────────
 
-  /// Label of the numeric one-time-code input.
+  /// Label of the numeric six-digit code input.
   String get codeLabel => _t('codeLabel');
 
   /// Hint placed inside the code input.
   String get codeHint => _t('codeHint');
 
-  /// Secondary hint under the field: on iPhone, **copy** the link instead of
-  /// tapping it, because iOS opens a tapped link in another browser context
-  /// whose storage the homescreen-PWA cannot see.
-  String get pasteLinkHint => _t('pasteLinkHint');
+  /// Info box above the code field.
+  String get codeInputHint => _t('codeInputHint');
 
   /// Primary action of the code step ("Anmelden" / "Sign in").
   String get signIn => _t('signIn');
@@ -464,9 +463,43 @@ class AppStrings {
   String resendInSeconds(int seconds) =>
       _tParam('resendIn', {'seconds': '$seconds'});
 
-  /// Hint that *both* the link and the code work — the whole point of the
-  /// feature (iOS keeps Safari and the homescreen-PWA storage apart).
-  String get linkOrCodeHint => _t('linkOrCodeHint');
+  // ── login, password fallback + registration ────────────────────────────────
+
+  /// Link to the password login.
+  String get loginWithPassword => _t('loginWithPassword');
+
+  /// Link back to the email-code login.
+  String get loginWithCode => _t('loginWithCode');
+
+  /// Label of the password input.
+  String get passwordLabel => _t('passwordLabel');
+
+  /// Hint under / inside the password input (minimum length note).
+  String get passwordHint => _t('passwordHint');
+
+  /// Validation message for an empty password field.
+  String get passwordRequired => _t('passwordRequired');
+
+  /// Minimum password length not met (client-side and server-side).
+  String get passwordTooShort => _t('passwordTooShort');
+
+  /// Lead-in before the "create account" action.
+  String get noAccountYet => _t('noAccountYet');
+
+  /// Action that creates a new account (and the register button label).
+  String get createAccount => _t('createAccount');
+
+  /// Loading label while the account is being created.
+  String get registering => _t('registering');
+
+  /// Explanation shown on the registration view.
+  String get registerDetails => _t('registerDetails');
+
+  /// Link from the registration view back to the sign-in form.
+  String get backToSignIn => _t('backToSignIn');
+
+  /// Loading label while the password login is running.
+  String get signingIn => _t('signingIn');
 
   // ── auth errors (see `describeAuthError`) ──────────────────────────────────
 
@@ -476,16 +509,16 @@ class AppStrings {
   /// Expired one-time code / expired request.
   String get authCodeExpired => _t('authCodeExpired');
 
-  /// Pasted magic-link token that is invalid (malformed / not recognised).
-  String get authLinkInvalid => _t('authLinkInvalid');
-
-  /// Pasted magic-link token that has expired **or was already used**.
-  String get authLinkExpired => _t('authLinkExpired');
-
-  /// The step-2 field held neither a code nor a usable link/token.
+  /// The code field did not hold a six-digit code.
   String get authInputInvalid => _t('authInputInvalid');
 
-  /// Rate limit hit on sending or verifying.
+  /// Wrong email/password combination.
+  String get authInvalidCredentials => _t('authInvalidCredentials');
+
+  /// Registration with an email that already has an account.
+  String get authEmailInUse => _t('authEmailInUse');
+
+  /// Rate limit hit on requesting or verifying.
   String get authRateLimited => _t('authRateLimited');
 
   /// Sign-ups disabled server-side.
@@ -502,7 +535,7 @@ class AppStrings {
   // ───────────────────────────────────────────────────────────────────────────
 
   String get signedIn => _t('signedIn');
-  String get signedInWithMagicLink => _t('signedInWithMagicLink');
+  String get signedInWithEmail => _t('signedInWithEmail');
   String get darkMode => _t('darkMode');
   String get darkActive => _t('darkActive');
   String get lightActive => _t('lightActive');
@@ -926,47 +959,52 @@ const Map<AppLanguage, Map<String, String>> _kStrings = {
     'emailRequired': 'Bitte gib deine E-Mail-Adresse ein.',
     'emailInvalid': 'Bitte gib eine gültige E-Mail-Adresse ein.',
     'sending': 'Wird gesendet…',
-    'sendMagicLink': 'Anmelde-Link senden',
-    'magicLinkDetails':
-        'Kein Passwort nötig — wir senden dir einen einmaligen Anmelde-Link '
-        'per E-Mail. Bei der ersten Anmeldung wird automatisch ein Konto '
-        'angelegt.',
+    'sendCode': 'Code senden',
+    'codeLoginDetails':
+        'Kein Passwort nötig: Wir senden dir einen 6-stelligen Code per '
+        'E-Mail. Das funktioniert für Konten, die du hier bereits angelegt '
+        'hast.',
     'checkInbox': 'Prüfe dein Postfach',
-    'loginSentTo':
-        'Wir haben einen Anmelde-Link an {email} gesendet. Öffne ihn in '
-        'diesem Browser, um die Anmeldung abzuschließen.',
-    'linkExpiryNote':
-        'Der Link läuft nach kurzer Zeit ab. Nichts im Postfach? Schau auch '
-        'im Spam-Ordner nach.',
+    'loginSentCodeTo':
+        'Wir haben einen 6-stelligen Code an {email} gesendet. Gib ihn unten '
+        'ein, um dich anzumelden.',
+    'codeExpiryNote':
+        'Der Code ist 10 Minuten gültig. Nichts im Postfach? Schau auch im '
+        'Spam-Ordner nach.',
     'useDifferentEmail': 'Andere E-Mail-Adresse verwenden',
-    // login step 2: link or code
+    // login step 2: email code
     'codeLabel': 'Anmelde-Code',
-    'codeHint': 'Code oder Link hier einfügen',
+    'codeHint': '6-stelliger Code',
+    'codeInputHint': 'Gib den 6-stelligen Code aus der E-Mail ein.',
     'signIn': 'Anmelden',
     'checkingCode': 'Wird geprüft…',
     'resendEmail': 'E-Mail erneut senden',
     'resendIn': 'Erneut senden in {seconds}s',
-    'linkOrCodeHint':
-        'Tippe den Link in der E-Mail an — oder füge ihn unten in das Feld '
-        'ein. Beides meldet dich an.',
-    'pasteLinkHint':
-        'iPhone: Tippe den Link in der Mail nicht an, sondern halte ihn '
-        'gedrückt und wähle „Kopieren“. Füge ihn dann hier ein — sonst öffnet '
-        'iOS die Anmeldung in Safari, und sie kommt in der App (Homescreen-'
-        'Symbol) nicht an.',
+    // login: password fallback + registration
+    'loginWithPassword': 'Mit Passwort anmelden',
+    'loginWithCode': 'Mit E-Mail-Code anmelden',
+    'passwordLabel': 'Passwort',
+    'passwordHint': 'Mindestens 8 Zeichen',
+    'passwordRequired': 'Bitte gib dein Passwort ein.',
+    'passwordTooShort': 'Das Passwort muss mindestens 8 Zeichen lang sein.',
+    'noAccountYet': 'Noch kein Konto?',
+    'createAccount': 'Konto erstellen',
+    'registering': 'Konto wird erstellt…',
+    'registerDetails':
+        'Erstelle ein Konto mit E-Mail-Adresse und Passwort (mindestens 8 '
+        'Zeichen). Danach kannst du dich jederzeit auch mit einem E-Mail-Code '
+        'anmelden.',
+    'backToSignIn': 'Zurück zur Anmeldung',
+    'signingIn': 'Anmeldung läuft…',
     // auth errors
     'authCodeInvalid':
         'Der Code stimmt nicht. Bitte prüfe die Ziffern aus der E-Mail.',
     'authCodeExpired': 'Der Code ist abgelaufen. Bitte fordere einen neuen an.',
-    'authLinkInvalid':
-        'Dieser Anmelde-Link ist ungültig. Füge den vollständigen Link aus der '
-        'E-Mail ein.',
-    'authLinkExpired':
-        'Der Anmelde-Link ist abgelaufen oder wurde bereits verwendet. Bitte '
-        'fordere eine neue E-Mail an.',
-    'authInputInvalid':
-        'Bitte gib den Anmelde-Code aus der E-Mail oder den kopierten '
-        'Anmelde-Link ein.',
+    'authInputInvalid': 'Bitte gib den 6-stelligen Code aus der E-Mail ein.',
+    'authInvalidCredentials': 'E-Mail-Adresse oder Passwort ist falsch.',
+    'authEmailInUse':
+        'Für diese E-Mail-Adresse gibt es bereits ein Konto. Melde dich '
+        'stattdessen an.',
     'authRateLimited': 'Zu viele Anfragen. Bitte warte ein paar Minuten.',
     'authSignupsDisabled': 'Neue Registrierungen sind derzeit deaktiviert.',
     'authNetworkError':
@@ -975,7 +1013,7 @@ const Map<AppLanguage, Map<String, String>> _kStrings = {
     'authGenericError': 'Anmeldung fehlgeschlagen. Bitte versuch es erneut.',
     // settings
     'signedIn': 'Angemeldet',
-    'signedInWithMagicLink': 'Angemeldet per Anmelde-Link',
+    'signedInWithEmail': 'Angemeldet per E-Mail',
     'darkMode': 'Dunkles Design',
     'darkActive': 'Dunkles Farbschema aktiv',
     'lightActive': 'Helles Farbschema aktiv',
@@ -1257,56 +1295,59 @@ const Map<AppLanguage, Map<String, String>> _kStrings = {
     'emailRequired': 'Please enter your email address.',
     'emailInvalid': 'Please enter a valid email address.',
     'sending': 'Sending…',
-    'sendMagicLink': 'Send magic link',
-    'magicLinkDetails':
-        'No password needed — we will email you a one-time sign-in link. '
-        'A new account is created on your first sign-in.',
+    'sendCode': 'Send code',
+    'codeLoginDetails':
+        'No password needed: we will email you a 6-digit code. This works for '
+        'accounts you have already created here.',
     'checkInbox': 'Check your inbox',
-    'loginSentTo':
-        'We sent a sign-in link to {email}. Open it in this browser to '
-        'finish signing in.',
-    'linkExpiryNote':
-        'The link expires after a short while. Nothing in your inbox? Check '
-        'the spam folder.',
+    'loginSentCodeTo':
+        'We sent a 6-digit code to {email}. Enter it below to sign in.',
+    'codeExpiryNote':
+        'The code is valid for 10 minutes. Nothing in your inbox? Check the '
+        'spam folder.',
     'useDifferentEmail': 'Use a different email',
-    // login step 2: link or code
+    // login step 2: email code
     'codeLabel': 'Sign-in code',
-    'codeHint': 'Paste the code or the link here',
+    'codeHint': '6-digit code',
+    'codeInputHint': 'Enter the 6-digit code from the email.',
     'signIn': 'Sign in',
     'checkingCode': 'Checking…',
     'resendEmail': 'Resend email',
     'resendIn': 'Resend in {seconds}s',
-    'linkOrCodeHint':
-        'Tap the link in the email — or paste it into the field below. '
-        'Either one signs you in.',
-    'pasteLinkHint':
-        'iPhone: don\'t tap the link in the email — long-press it and choose '
-        '"Copy", then paste it here. Otherwise iOS opens the sign-in in '
-        'Safari, where it never reaches the app when it is on your home '
-        'screen.',
+    // login: password fallback + registration
+    'loginWithPassword': 'Sign in with password',
+    'loginWithCode': 'Sign in with email code',
+    'passwordLabel': 'Password',
+    'passwordHint': 'At least 8 characters',
+    'passwordRequired': 'Please enter your password.',
+    'passwordTooShort': 'The password must be at least 8 characters long.',
+    'noAccountYet': 'No account yet?',
+    'createAccount': 'Create account',
+    'registering': 'Creating account…',
+    'registerDetails':
+        'Create an account with your email address and a password (at least '
+        '8 characters). Afterwards you can also sign in with an email code at '
+        'any time.',
+    'backToSignIn': 'Back to sign in',
+    'signingIn': 'Signing in…',
     // auth errors
     'authCodeInvalid':
         'That code is not correct. Please check the digits from the email.',
     'authCodeExpired': 'The code has expired. Please request a new one.',
-    'authLinkInvalid':
-        'That sign-in link is not valid. Paste the complete link from the '
-        'email.',
-    'authLinkExpired':
-        'The sign-in link has expired or was already used. Please request a '
-        'new email.',
-    'authInputInvalid':
-        'Please enter the sign-in code from the email, or paste the copied '
-        'sign-in link.',
+    'authInputInvalid': 'Please enter the 6-digit code from the email.',
+    'authInvalidCredentials': 'Incorrect email or password.',
+    'authEmailInUse':
+        'An account with this email address already exists. Please sign in '
+        'instead.',
     'authRateLimited':
-        'Too many requests. Please wait a few minutes before requesting '
-        'another link.',
+        'Too many requests. Please wait a few minutes before trying again.',
     'authSignupsDisabled': 'New sign-ups are currently disabled.',
     'authNetworkError':
         'Could not reach the server. Check your connection and try again.',
     'authGenericError': 'Sign-in failed. Please try again.',
     // settings
     'signedIn': 'Signed in',
-    'signedInWithMagicLink': 'Signed in with a magic link',
+    'signedInWithEmail': 'Signed in with email',
     'darkMode': 'Dark Mode',
     'darkActive': 'Dark color scheme active',
     'lightActive': 'Light color scheme active',

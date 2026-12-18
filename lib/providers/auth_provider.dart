@@ -1,11 +1,9 @@
-import 'dart:async';
-
 import 'package:flutter/foundation.dart';
-import 'package:supabase_flutter/supabase_flutter.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
-import '../config/app_config.dart';
 import '../l10n/app_language.dart';
 import '../l10n/app_strings.dart';
+import '../services/pocketbase_client.dart';
 
 /// High-level auth state for the UI.
 enum AuthStatus {
@@ -18,7 +16,15 @@ enum AuthStatus {
 /// Minimal, UI-facing auth contract.
 ///
 /// Deliberately abstract: widgets can be exercised in widget tests without a
-/// live Supabase backend (see `test/widget_test.dart`).
+/// live PocketBase backend (see `test/widget_test.dart`).
+///
+/// Three ways in:
+///  * **Email code** (main flow): [requestEmailCode] mails a 6-digit code,
+///    [verifyEmailCode] redeems it for a session — entirely in the current
+///    browser/PWA context, no link that could open elsewhere.
+///  * **Password** (fallback): [signInWithPassword].
+///  * **Registration**: [register] creates the account with email + password
+///    (no confirmation link) and signs in right away.
 abstract class AuthProvider extends ChangeNotifier {
   AuthStatus get status;
 
@@ -29,84 +35,77 @@ abstract class AuthProvider extends ChangeNotifier {
   /// the [AuthStatus] may stay [AuthStatus.unknown].
   Future<void> init() async {}
 
-  /// Sends a sign-in email to [email].
+  /// Requests a 6-digit sign-in code for [email].
   ///
-  /// The same email carries **both** a magic link and a one-time code (see
-  /// [verifyEmailCode] and PROJECT.md for why). Returns `null` on success,
-  /// otherwise a user-facing, localized error message.
-  Future<String?> sendMagicLink(String email);
+  /// Returns `null` on success, otherwise a user-facing, localized error
+  /// message. Success does **not** sign the user in — the code still has to be
+  /// entered via [verifyEmailCode].
+  Future<String?> requestEmailCode(String email);
 
-  /// Verifies the numeric one-time code from the sign-in email for [email].
+  /// Redeems the code from the most recent [requestEmailCode] call for
+  /// [email]. A 6-digit code, valid for 10 minutes.
   ///
-  /// Typing the code here creates the session **in the current browser / PWA
-  /// context** — unlike tapping the link, which on iOS can open in another
-  /// context (Safari or the mail app's in-app browser) that has its own,
-  /// separate storage from a homescreen-PWA. Supabase sends the code in the
-  /// same email as the link; both keep working.
-  ///
-  /// `code` may be 6–8 digits. Returns `null` on success (the SDK then reports
-  /// the new session through `onAuthStateChange`), otherwise a user-facing,
-  /// localized error message.
+  /// Returns `null` on success (the provider then reports the new session),
+  /// otherwise a user-facing, localized error message.
   Future<String?> verifyEmailCode({
     required String email,
     required String code,
   });
 
-  /// Verifies a **magic-link token** the user copied out of the sign-in email
-  /// and pasted into the field ([parseAuthInput] extracts it).
+  /// Signs in with email + password (fallback when the code mail does not
+  /// arrive, and the way back in for accounts created before code login).
   ///
-  /// This is the iOS-PWA workaround: tapping the link opens a *different*
-  /// browser context (Safari or the mail app's in-app browser), whose storage
-  /// iOS keeps apart from a homescreen-PWA — so the session would never reach
-  /// the app. Redeeming the token **in this context** creates the session
-  /// exactly where the app runs.
-  ///
-  /// [tokenHash] is the value of the `token` / `token_hash` query parameter of
-  /// the mail link. Returns `null` on success (the SDK then reports the new
-  /// session through `onAuthStateChange`), otherwise a user-facing, localized
-  /// error message — an expired or already-used token is reported as such.
-  Future<String?> verifyEmailLinkToken({required String tokenHash});
+  /// Returns `null` on success, otherwise a user-facing, localized error
+  /// message.
+  Future<String?> signInWithPassword({
+    required String email,
+    required String password,
+  });
 
-  /// Signs the current user out.
+  /// Creates an account with [email] and [password] and signs it in.
+  ///
+  /// PocketBase's default minimum password length is 8 characters. No
+  /// confirmation link is involved. Returns `null` on success, otherwise a
+  /// user-facing, localized error message.
+  Future<String?> register({required String email, required String password});
+
+  /// Signs the current user out (clears the locally stored token; PocketBase
+  /// has no server-side logout).
   Future<void> signOut();
 }
 
-/// [AuthProvider] backed by Supabase GoTrue (email magic-link + OTP flow).
+/// [AuthProvider] backed by PocketBase (collection `iwatched_users`).
 ///
-/// State is derived from two sources:
-///  * [SupabaseClient.auth].`currentSession` at construction/`init()` — the SDK
-///    restores the persisted session during `Supabase.initialize()`.
-///  * `onAuthStateChange` — keeps the UI in sync for sign-in, sign-out, token
-///    refresh and the web redirect after a magic-link click.
-class SupabaseAuthProvider extends AuthProvider {
-  SupabaseAuthProvider({
-    SupabaseClient? client,
+/// The JWT and the account email are persisted in `SharedPreferences`; there
+/// is no server logout, so [signOut] only drops them locally. [init] restores
+/// the session: it refreshes the stored token (a 401 clears the session, a
+/// network hiccup keeps it so a flaky connection cannot sign the user out).
+class PocketBaseAuthProvider extends AuthProvider {
+  PocketBaseAuthProvider({
+    PocketBaseClient? client,
     AppLanguage Function()? language,
-  }) : _client = client ?? Supabase.instance.client,
-       _language = language ?? _english {
-    _subscription = _client.auth.onAuthStateChange.listen(
-      (state) => _apply(state.session),
-      onError: (Object _) {
-        // Token refresh / network failures land here. We keep the last known
-        // state; the next successful event recovers.
-      },
-    );
-    _apply(_client.auth.currentSession);
-  }
+  }) : _client = client ?? PocketBaseClient(),
+       _language = language ?? _english;
 
   static AppLanguage _english() => AppLanguage.en;
 
-  final SupabaseClient _client;
+  /// `SharedPreferences` keys of the persisted session.
+  static const String tokenKey = 'pocketbase_auth_token';
+  static const String emailKey = 'pocketbase_auth_email';
+
+  final PocketBaseClient _client;
 
   /// Supplies the UI language for localized error messages — injected by
   /// `main.dart` from the [SettingsProvider], English by default. Kept as a
   /// callback so the provider stays independent of the settings layer.
   final AppLanguage Function() _language;
 
-  StreamSubscription<AuthState>? _subscription;
-
   AuthStatus _status = AuthStatus.unknown;
   String? _email;
+
+  /// `otpId` returned by the last successful [requestEmailCode]; required by
+  /// [verifyEmailCode] (`auth-with-otp` takes the id, not the email).
+  String? _pendingOtpId;
 
   AppStrings get _strings => AppStrings(_language());
 
@@ -118,19 +117,41 @@ class SupabaseAuthProvider extends AuthProvider {
 
   @override
   Future<void> init() async {
-    _apply(_client.auth.currentSession);
+    final prefs = await SharedPreferences.getInstance();
+    final token = prefs.getString(tokenKey);
+    final storedEmail = prefs.getString(emailKey);
+    if (token == null || token.isEmpty) {
+      _apply(null, null);
+      return;
+    }
+
+    try {
+      final session = await _client.refresh(token);
+      final email = session.email ?? storedEmail;
+      await _persist(session.token, email, prefs);
+      _apply(session.token, email);
+    } on PocketBaseException catch (error) {
+      if (error.isUnauthorized) {
+        await _clearStorage(prefs);
+        _apply(null, null);
+      } else {
+        // Server unreachable / 5xx: keep the cached session instead of
+        // logging the user out because of a temporary outage.
+        _apply(token, storedEmail);
+      }
+    } catch (_) {
+      // Network failure: same tolerance as above.
+      _apply(token, storedEmail);
+    }
   }
 
   @override
-  Future<String?> sendMagicLink(String email) async {
+  Future<String?> requestEmailCode(String email) async {
     try {
-      await _client.auth.signInWithOtp(
-        email: email,
-        emailRedirectTo: AppConfig.authRedirectUrl,
-        shouldCreateUser: true,
-      );
+      final otpId = await _client.requestOtp(email.trim());
+      _pendingOtpId = otpId;
       return null;
-    } on AuthException catch (error) {
+    } on PocketBaseException catch (error) {
       return describeAuthError(error, strings: _strings);
     } catch (_) {
       return _strings.authNetworkError;
@@ -142,20 +163,38 @@ class SupabaseAuthProvider extends AuthProvider {
     required String email,
     required String code,
   }) async {
+    final otpId = _pendingOtpId;
+    if (otpId == null) {
+      // No code was requested in this session (e.g. page reloaded) — the old
+      // code cannot be redeemed without its `otpId`.
+      return _strings.authCodeExpired;
+    }
     try {
-      // Supabase's GoTrue serializes the OTP type to snake_case in the request
-      // body: `OtpType.email` → `type=email`. That is the current name of the
-      // email magic-link/OTP verification type ("magiclink" is the deprecated
-      // alias the server still maps onto it), so `OtpType.email` is the
-      // correct, forward-compatible choice for verifying a code from a
-      // magic-link mail.
-      await _client.auth.verifyOTP(
-        email: email,
-        token: code,
-        type: OtpType.email,
-      );
+      final session = await _client.authWithOtp(otpId: otpId, otp: code.trim());
+      _pendingOtpId = null;
+      await _establish(session, fallbackEmail: email);
       return null;
-    } on AuthException catch (error) {
+    } on PocketBaseException catch (error) {
+      return describeAuthError(error, strings: _strings, forCode: true);
+    } catch (_) {
+      return _strings.authNetworkError;
+    }
+  }
+
+  @override
+  Future<String?> signInWithPassword({
+    required String email,
+    required String password,
+  }) async {
+    try {
+      final session = await _client.authWithPassword(
+        email: email.trim(),
+        password: password,
+      );
+      _pendingOtpId = null;
+      await _establish(session, fallbackEmail: email.trim());
+      return null;
+    } on PocketBaseException catch (error) {
       return describeAuthError(error, strings: _strings);
     } catch (_) {
       return _strings.authNetworkError;
@@ -163,49 +202,62 @@ class SupabaseAuthProvider extends AuthProvider {
   }
 
   @override
-  Future<String?> verifyEmailLinkToken({required String tokenHash}) async {
+  Future<String?> register({
+    required String email,
+    required String password,
+  }) async {
     try {
-      // The sign-in mail's link points at GoTrue's `/verify` endpoint with the
-      // token in the `token` / `token_hash` query parameter. `verifyOTP` with
-      // `tokenHash` posts exactly that value as `token_hash`, and the type must
-      // match how the mail was generated: `OtpType.magiclink` for a magic link
-      // (`OtpType.email` is the type for the plain numeric code — see
-      // `verifyEmailCode`). This redeems the token in the *current* browser/PWA
-      // context, so the session lands where the app runs.
-      await _client.auth.verifyOTP(
-        tokenHash: tokenHash,
-        type: OtpType.magiclink,
-      );
-      return null;
-    } on AuthException catch (error) {
-      return describeAuthError(error, strings: _strings, forLink: true);
+      await _client.register(email: email.trim(), password: password);
+    } on PocketBaseException catch (error) {
+      return describeAuthError(error, strings: _strings);
     } catch (_) {
       return _strings.authNetworkError;
     }
+    // Registration returns the new record without a session — sign in with
+    // the credentials that were just accepted (no confirmation link).
+    return signInWithPassword(email: email, password: password);
   }
 
   @override
   Future<void> signOut() async {
-    try {
-      await _client.auth.signOut();
-    } on AuthException {
-      // Session already gone — that is the state we wanted anyway.
-    } finally {
-      _apply(null);
+    _pendingOtpId = null;
+    final prefs = await SharedPreferences.getInstance();
+    await _clearStorage(prefs);
+    _apply(null, null);
+  }
+
+  Future<void> _establish(
+    PocketBaseSession session, {
+    String? fallbackEmail,
+  }) async {
+    final email = session.email ?? fallbackEmail;
+    final prefs = await SharedPreferences.getInstance();
+    await _persist(session.token, email, prefs);
+    _apply(session.token, email);
+  }
+
+  Future<void> _persist(
+    String token,
+    String? email,
+    SharedPreferences prefs,
+  ) async {
+    await prefs.setString(tokenKey, token);
+    if (email != null && email.isNotEmpty) {
+      await prefs.setString(emailKey, email);
+    } else {
+      await prefs.remove(emailKey);
     }
   }
 
-  @override
-  void dispose() {
-    _subscription?.cancel();
-    super.dispose();
+  Future<void> _clearStorage(SharedPreferences prefs) async {
+    await prefs.remove(tokenKey);
+    await prefs.remove(emailKey);
   }
 
-  void _apply(Session? session) {
-    final nextStatus = session == null
-        ? AuthStatus.signedOut
-        : AuthStatus.signedIn;
-    final nextEmail = session?.user.email;
+  void _apply(String? token, String? email) {
+    final signedIn = token != null && token.isNotEmpty;
+    final nextStatus = signedIn ? AuthStatus.signedIn : AuthStatus.signedOut;
+    final nextEmail = signedIn ? email : null;
     if (nextStatus == _status && nextEmail == _email) return;
     _status = nextStatus;
     _email = nextEmail;
@@ -213,72 +265,66 @@ class SupabaseAuthProvider extends AuthProvider {
   }
 }
 
-/// Maps a GoTrue [AuthException] to a friendly, user-facing message.
+/// Maps a PocketBase failure to a friendly, user-facing message.
 ///
 /// The message is localized with [strings] (English by default) so the login
-/// screen can show it in the active language. Kept in one place so the
-/// magic-link send, the email-code verify and the pasted-link verify share the
-/// exact same wording and never drift apart.
+/// screen can show it in the active language. Kept in one place so code
+/// request, code verification, password login and registration share the exact
+/// same wording and never drift apart.
 ///
-/// Set [forLink] when the failure came from redeeming a **pasted magic link**
-/// rather than typing a code: the "invalid" / "expired" cases then return
-/// link-specific wording (a used-up link is the common one) instead of the
-/// code wording — the mapping itself is not duplicated.
+/// Set [forCode] when the failure came from redeeming an email code: PocketBase
+/// answers an invalid/expired OTP with a generic 400 "Failed to authenticate."
+/// (no per-field validation data), so that case maps to the code wording
+/// instead of the password wording.
 String describeAuthError(
-  AuthException error, {
+  PocketBaseException error, {
   AppStrings strings = const AppStrings(AppLanguage.en),
-  bool forLink = false,
+  bool forCode = false,
 }) {
-  // A failed fetch (offline, DNS, CORS, or a 5xx) surfaces as a retryable
-  // fetch exception without a response body — report it as a connection issue.
-  if (error is AuthRetryableFetchException) {
-    return strings.authNetworkError;
-  }
+  // A response we could not interpret at all (e.g. missing token in a 200).
+  if (error.statusCode == 0) return strings.authGenericError;
 
   final message = error.message.toLowerCase();
-  final statusCode = error.statusCode;
 
   final isRateLimited =
-      statusCode == '429' ||
-      message.contains('rate limit') ||
+      error.isRateLimited ||
       message.contains('too many') ||
-      error.code == 'over_email_send_rate_limit';
-  if (isRateLimited) {
-    return strings.authRateLimited;
-  }
+      message.contains('rate limit');
+  if (isRateLimited) return strings.authRateLimited;
 
-  // An expired one-time code (or an expired request). GoTrue reports this as
-  // `otp_expired` ("Token has expired or is invalid"); an **already used**
-  // magic link surfaces the same way, so the link wording mentions both.
-  final isExpired = error.code == 'otp_expired' || message.contains('expired');
-  if (isExpired) {
-    return forLink ? strings.authLinkExpired : strings.authCodeExpired;
-  }
-
-  // A wrong one-time code. GoTrue reports `otp_invalid` ("Invalid token") — the
-  // wording differs between versions, so also match on the message.
-  final looksWrongCode =
-      message.contains('invalid') || message.contains('incorrect');
-  final mentionsCode =
-      message.contains('token') ||
-      message.contains('otp') ||
-      message.contains('code');
-  if (error.code == 'otp_invalid' || (looksWrongCode && mentionsCode)) {
-    return forLink ? strings.authLinkInvalid : strings.authCodeInvalid;
-  }
-
-  final isBadEmail =
-      error.code == 'validation_failed' ||
-      (message.contains('invalid') && message.contains('email')) ||
-      message.contains('unable to validate email');
-  if (isBadEmail) {
+  // Per-field validation errors from the record endpoints.
+  final emailInfo = error.validationFor('email');
+  if (emailInfo != null) {
+    if (error.validationCodeFor('email') == 'validation_not_unique') {
+      return strings.authEmailInUse;
+    }
     return strings.emailInvalid;
   }
+  final passwordInfo = error.validationFor('password');
+  if (passwordInfo != null) {
+    final code = error.validationCodeFor('password');
+    if (code == 'validation_length' ||
+        code == 'validation_min_text_constraint') {
+      return strings.passwordTooShort;
+    }
+    return strings.authGenericError;
+  }
+  if (error.validationFor('otp') != null) return strings.authCodeInvalid;
 
-  if (message.contains('signups not allowed') ||
-      message.contains('signup is disabled')) {
-    return strings.authSignupsDisabled;
+  if (message.contains('expired')) return strings.authCodeExpired;
+
+  // A wrong / expired code comes back as a generic 400.
+  if (forCode) return strings.authCodeInvalid;
+
+  // Wrong password (or unknown identity) comes back as 400 "Failed to
+  // authenticate." — never reveal which of the two was wrong.
+  if (message.contains('failed to authenticate')) {
+    return strings.authInvalidCredentials;
   }
 
-  return error.message.isNotEmpty ? error.message : strings.authGenericError;
+  if (message.contains('disabled')) return strings.authSignupsDisabled;
+
+  if (error.isUnauthorized) return strings.authInvalidCredentials;
+
+  return strings.authGenericError;
 }

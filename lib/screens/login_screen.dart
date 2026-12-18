@@ -1,20 +1,31 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
 import '../l10n/app_strings.dart';
 import '../providers/auth_provider.dart';
-import '../services/auth_input.dart';
 
-/// Signs the user in with an email magic link **or** the code from that email.
+/// The three ways to get into the app.
+enum _LoginMode {
+  /// Default: a 6-digit code mailed to the address (no password, no link that
+  /// could open in a different browser context).
+  code,
+
+  /// Fallback: email + password.
+  password,
+
+  /// Create an account with email + password (no confirmation link).
+  register,
+}
+
+/// Signs the user in with a **6-digit email code** (main flow), with
+/// **email + password** as a fallback, or lets them **create an account**.
 ///
-/// Two views: the email form, and — once the email has been requested — a
-/// confirmation view carrying a field that accepts **either** the numeric code
-/// **or** the pasted magic link (see [parseAuthInput]). Pasting the link lets
-/// the user finish sign-in *in this browser/PWA context* without leaving to
-/// open the link (which on iOS would land in a different storage — see
-/// PROJECT.md).
+/// The code flow has two views: the email form, and — once a code has been
+/// requested — a confirmation view with a numeric code field, a resend action
+/// (30 s cooldown) and a way back to another address.
 class LoginScreen extends StatefulWidget {
   const LoginScreen({super.key});
 
@@ -29,16 +40,27 @@ class _LoginScreenState extends State<LoginScreen> {
   /// Seconds the "resend" action stays disabled after a send.
   static const int _resendCooldownSeconds = 30;
 
-  final _formKey = GlobalKey<FormState>();
+  /// PocketBase's default minimum password length.
+  static const int _minPasswordLength = 8;
+
+  /// Length of the emailed one-time code.
+  static const int _codeLength = 6;
+
+  final _codeEmailFormKey = GlobalKey<FormState>();
+  final _passwordFormKey = GlobalKey<FormState>();
+  final _registerFormKey = GlobalKey<FormState>();
   final _emailController = TextEditingController();
   final _codeController = TextEditingController();
+  final _passwordController = TextEditingController();
 
+  _LoginMode _mode = _LoginMode.code;
   bool _sending = false;
   bool _verifying = false;
+  bool _submitting = false;
   String? _error;
   String? _codeError;
 
-  /// Set once a link/code email has been requested.
+  /// Set once a sign-in code has been requested for this address.
   String? _sentTo;
 
   /// Remaining seconds of the resend cooldown (0 == ready).
@@ -50,18 +72,35 @@ class _LoginScreenState extends State<LoginScreen> {
     _cooldownTimer?.cancel();
     _emailController.dispose();
     _codeController.dispose();
+    _passwordController.dispose();
     super.dispose();
   }
 
-  /// Interpretation of the field's current content — a one-time code, a
-  /// magic-link token, or nothing usable. See [parseAuthInput].
-  AuthInput get _input => parseAuthInput(_codeController.text);
+  /// Whether the code field holds a complete 6-digit code.
+  bool get _canSubmit => _codeController.text.length == _codeLength;
 
-  /// Whether the input is a code or a link/token we can try to redeem.
-  bool get _canSubmit => _input.isValid;
+  String? _validateEmail(String? value, AppStrings strings) {
+    final email = value?.trim() ?? '';
+    if (email.isEmpty) return strings.emailRequired;
+    if (!_emailPattern.hasMatch(email)) return strings.emailInvalid;
+    return null;
+  }
 
-  Future<void> _send() async {
-    final form = _formKey.currentState;
+  String? _validatePassword(
+    String? value,
+    AppStrings strings, {
+    bool requireLength = false,
+  }) {
+    final password = value ?? '';
+    if (password.isEmpty) return strings.passwordRequired;
+    if (requireLength && password.length < _minPasswordLength) {
+      return strings.passwordTooShort;
+    }
+    return null;
+  }
+
+  Future<void> _requestCode() async {
+    final form = _codeEmailFormKey.currentState;
     if (form == null || !form.validate()) return;
 
     // Read the provider *before* awaiting so no BuildContext is used across
@@ -74,7 +113,7 @@ class _LoginScreenState extends State<LoginScreen> {
       _error = null;
     });
 
-    final error = await auth.sendMagicLink(email);
+    final error = await auth.requestEmailCode(email);
 
     if (!mounted) return;
     setState(() {
@@ -91,15 +130,14 @@ class _LoginScreenState extends State<LoginScreen> {
   }
 
   Future<void> _verify() async {
-    final input = _input;
     final auth = context.read<AuthProvider>();
     final strings = context.stringsRead;
     final email = _sentTo;
     if (email == null) return;
 
-    // Reached on Enter with junk in the field — the button itself stays
-    // disabled for unusable input.
-    if (!input.isValid) {
+    // Reached on Enter with too few digits in the field — the button itself
+    // stays disabled for incomplete input.
+    if (!_canSubmit) {
       setState(() => _codeError = strings.authInputInvalid);
       return;
     }
@@ -109,21 +147,13 @@ class _LoginScreenState extends State<LoginScreen> {
       _codeError = null;
     });
 
-    // A numeric code is verified against the email; a pasted magic link is
-    // redeemed by its token — both inside *this* browser/PWA context.
-    final error = switch (input.kind) {
-      AuthInputKind.code => await auth.verifyEmailCode(
-        email: email,
-        code: input.value,
-      ),
-      AuthInputKind.tokenHash => await auth.verifyEmailLinkToken(
-        tokenHash: input.value,
-      ),
-      AuthInputKind.invalid => strings.authInputInvalid,
-    };
+    final error = await auth.verifyEmailCode(
+      email: email,
+      code: _codeController.text.trim(),
+    );
 
-    // On success the SDK tells `onAuthStateChange` and the AuthGate swaps the
-    // screen out from under us — guard the state write either way.
+    // On success the provider notifies the AuthGate, which swaps the screen
+    // out from under us — guard the state write either way.
     if (!mounted) return;
     setState(() {
       _verifying = false;
@@ -142,7 +172,7 @@ class _LoginScreenState extends State<LoginScreen> {
       _codeError = null;
     });
 
-    final error = await auth.sendMagicLink(email);
+    final error = await auth.requestEmailCode(email);
 
     if (!mounted) return;
     setState(() {
@@ -150,6 +180,54 @@ class _LoginScreenState extends State<LoginScreen> {
       if (error != null) _codeError = error;
     });
     if (error == null) _startResendCooldown();
+  }
+
+  Future<void> _signInWithPassword() async {
+    final form = _passwordFormKey.currentState;
+    if (form == null || !form.validate()) return;
+
+    final auth = context.read<AuthProvider>();
+    final email = _emailController.text.trim();
+
+    setState(() {
+      _submitting = true;
+      _error = null;
+    });
+
+    final error = await auth.signInWithPassword(
+      email: email,
+      password: _passwordController.text,
+    );
+
+    if (!mounted) return;
+    setState(() {
+      _submitting = false;
+      _error = error;
+    });
+  }
+
+  Future<void> _register() async {
+    final form = _registerFormKey.currentState;
+    if (form == null || !form.validate()) return;
+
+    final auth = context.read<AuthProvider>();
+    final email = _emailController.text.trim();
+
+    setState(() {
+      _submitting = true;
+      _error = null;
+    });
+
+    final error = await auth.register(
+      email: email,
+      password: _passwordController.text,
+    );
+
+    if (!mounted) return;
+    setState(() {
+      _submitting = false;
+      _error = error;
+    });
   }
 
   void _startResendCooldown() {
@@ -181,6 +259,23 @@ class _LoginScreenState extends State<LoginScreen> {
     });
   }
 
+  void _setMode(_LoginMode mode) {
+    if (_mode == mode && _sentTo == null) return;
+    _cooldownTimer?.cancel();
+    setState(() {
+      _mode = mode;
+      _sentTo = null;
+      _error = null;
+      _codeError = null;
+      _sending = false;
+      _verifying = false;
+      _submitting = false;
+      _resendCooldown = 0;
+      _codeController.clear();
+      _passwordController.clear();
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -192,9 +287,7 @@ class _LoginScreenState extends State<LoginScreen> {
             padding: const EdgeInsets.all(24),
             child: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 420),
-              child: _sentTo == null
-                  ? _buildForm(context)
-                  : _buildSent(context),
+              child: _buildContent(context),
             ),
           ),
         ),
@@ -202,35 +295,58 @@ class _LoginScreenState extends State<LoginScreen> {
     );
   }
 
-  Widget _buildForm(BuildContext context) {
+  Widget _buildContent(BuildContext context) {
+    switch (_mode) {
+      case _LoginMode.password:
+        return _buildPasswordForm(context);
+      case _LoginMode.register:
+        return _buildRegisterForm(context);
+      case _LoginMode.code:
+        return _sentTo == null
+            ? _buildEmailForm(context)
+            : _buildCodeStep(context);
+    }
+  }
+
+  /// Icon, app title and tagline shared by the entry views.
+  List<Widget> _buildIntro(BuildContext context, {String? subtitle}) {
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final strings = context.strings;
+
+    return [
+      Icon(Icons.movie_filter_outlined, size: 64, color: cs.primary),
+      const SizedBox(height: 20),
+      Text(
+        strings.appTitle,
+        style: theme.textTheme.headlineSmall?.copyWith(
+          fontWeight: FontWeight.bold,
+        ),
+        textAlign: TextAlign.center,
+      ),
+      const SizedBox(height: 8),
+      Text(
+        subtitle ?? strings.loginTagline,
+        style: theme.textTheme.bodyMedium?.copyWith(color: cs.onSurfaceVariant),
+        textAlign: TextAlign.center,
+      ),
+      const SizedBox(height: 32),
+    ];
+  }
+
+  Widget _buildEmailForm(BuildContext context) {
     final theme = Theme.of(context);
     final cs = theme.colorScheme;
     final strings = context.strings;
 
     return Form(
-      key: _formKey,
+      key: _codeEmailFormKey,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Icon(Icons.movie_filter_outlined, size: 64, color: cs.primary),
-          const SizedBox(height: 20),
-          Text(
-            strings.appTitle,
-            style: theme.textTheme.headlineSmall?.copyWith(
-              fontWeight: FontWeight.bold,
-            ),
-            textAlign: TextAlign.center,
-          ),
-          const SizedBox(height: 8),
-          Text(
-            strings.loginTagline,
-            style: theme.textTheme.bodyMedium?.copyWith(
-              color: cs.onSurfaceVariant,
-            ),
-            textAlign: TextAlign.center,
-          ),
-          const SizedBox(height: 32),
+          ..._buildIntro(context),
           TextFormField(
+            key: const Key('login-email-field'),
             controller: _emailController,
             enabled: !_sending,
             autofocus: true,
@@ -243,15 +359,8 @@ class _LoginScreenState extends State<LoginScreen> {
               prefixIcon: const Icon(Icons.mail_outline),
               border: const OutlineInputBorder(),
             ),
-            validator: (value) {
-              final email = value?.trim() ?? '';
-              if (email.isEmpty) return strings.emailRequired;
-              if (!_emailPattern.hasMatch(email)) {
-                return strings.emailInvalid;
-              }
-              return null;
-            },
-            onFieldSubmitted: (_) => _sending ? null : _send(),
+            validator: (value) => _validateEmail(value, strings),
+            onFieldSubmitted: (_) => _sending ? null : _requestCode(),
           ),
           if (_error != null) ...[
             const SizedBox(height: 16),
@@ -264,7 +373,8 @@ class _LoginScreenState extends State<LoginScreen> {
           ],
           const SizedBox(height: 20),
           FilledButton.icon(
-            onPressed: _sending ? null : _send,
+            key: const Key('login-send-code'),
+            onPressed: _sending ? null : _requestCode,
             icon: _sending
                 ? const SizedBox(
                     width: 18,
@@ -272,22 +382,50 @@ class _LoginScreenState extends State<LoginScreen> {
                     child: CircularProgressIndicator(strokeWidth: 2),
                   )
                 : const Icon(Icons.send_outlined),
-            label: Text(_sending ? strings.sending : strings.sendMagicLink),
+            label: Text(_sending ? strings.sending : strings.sendCode),
           ),
           const SizedBox(height: 16),
           Text(
-            strings.magicLinkDetails,
+            strings.codeLoginDetails,
             style: theme.textTheme.bodySmall?.copyWith(
               color: cs.onSurfaceVariant,
             ),
             textAlign: TextAlign.center,
+          ),
+          const SizedBox(height: 20),
+          OutlinedButton.icon(
+            key: const Key('login-mode-password'),
+            onPressed: _sending ? null : () => _setMode(_LoginMode.password),
+            icon: const Icon(Icons.password_outlined),
+            label: Text(strings.loginWithPassword),
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            alignment: WrapAlignment.center,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 4,
+            children: [
+              Text(
+                strings.noAccountYet,
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: cs.onSurfaceVariant,
+                ),
+              ),
+              TextButton(
+                key: const Key('login-mode-register'),
+                onPressed: _sending
+                    ? null
+                    : () => _setMode(_LoginMode.register),
+                child: Text(strings.createAccount),
+              ),
+            ],
           ),
         ],
       ),
     );
   }
 
-  Widget _buildSent(BuildContext context) {
+  Widget _buildCodeStep(BuildContext context) {
     final theme = Theme.of(context);
     final cs = theme.colorScheme;
     final strings = context.strings;
@@ -308,7 +446,7 @@ class _LoginScreenState extends State<LoginScreen> {
         ),
         const SizedBox(height: 12),
         Text(
-          strings.sentLinkTo(sentTo),
+          strings.sentCodeTo(sentTo),
           style: theme.textTheme.bodyMedium?.copyWith(
             color: cs.onSurfaceVariant,
           ),
@@ -317,19 +455,9 @@ class _LoginScreenState extends State<LoginScreen> {
         const SizedBox(height: 24),
         _MessageBox(
           icon: Icons.info_outline,
-          message: strings.linkOrCodeHint,
+          message: strings.codeInputHint,
           background: cs.surfaceContainerHighest,
           foreground: cs.onSurfaceVariant,
-        ),
-        const SizedBox(height: 12),
-        // The iOS-specific tip gets its own, more prominent box: on a
-        // homescreen-PWA a tapped link lands in Safari/another context, so
-        // copying + pasting is the reliable route.
-        _MessageBox(
-          icon: Icons.phone_iphone,
-          message: strings.pasteLinkHint,
-          background: cs.secondaryContainer,
-          foreground: cs.onSecondaryContainer,
         ),
         const SizedBox(height: 20),
         TextField(
@@ -337,14 +465,22 @@ class _LoginScreenState extends State<LoginScreen> {
           controller: _codeController,
           enabled: !_verifying,
           autofocus: true,
-          keyboardType: TextInputType.text,
+          keyboardType: TextInputType.number,
           textInputAction: TextInputAction.done,
+          autocorrect: false,
+          enableSuggestions: false,
+          maxLength: _codeLength,
+          inputFormatters: [
+            FilteringTextInputFormatter.digitsOnly,
+            LengthLimitingTextInputFormatter(_codeLength),
+          ],
           autofillHints: const [AutofillHints.oneTimeCode],
           decoration: InputDecoration(
             labelText: strings.codeLabel,
             hintText: strings.codeHint,
-            prefixIcon: const Icon(Icons.password_outlined),
+            prefixIcon: const Icon(Icons.pin_outlined),
             border: const OutlineInputBorder(),
+            counterText: '',
           ),
           onChanged: (_) => setState(() => _codeError = null),
           onSubmitted: (_) {
@@ -397,13 +533,196 @@ class _LoginScreenState extends State<LoginScreen> {
         ),
         const SizedBox(height: 12),
         Text(
-          strings.linkExpiryNote,
+          strings.codeExpiryNote,
           style: theme.textTheme.bodySmall?.copyWith(
             color: cs.onSurfaceVariant,
           ),
           textAlign: TextAlign.center,
         ),
       ],
+    );
+  }
+
+  Widget _buildPasswordForm(BuildContext context) {
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final strings = context.strings;
+
+    return Form(
+      key: _passwordFormKey,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          ..._buildIntro(context),
+          TextFormField(
+            key: const Key('login-email-field'),
+            controller: _emailController,
+            enabled: !_submitting,
+            autofocus: true,
+            keyboardType: TextInputType.emailAddress,
+            textInputAction: TextInputAction.next,
+            autofillHints: const [AutofillHints.email],
+            decoration: InputDecoration(
+              labelText: strings.emailAddress,
+              hintText: strings.emailHint,
+              prefixIcon: const Icon(Icons.mail_outline),
+              border: const OutlineInputBorder(),
+            ),
+            validator: (value) => _validateEmail(value, strings),
+          ),
+          const SizedBox(height: 16),
+          TextFormField(
+            key: const Key('login-password-field'),
+            controller: _passwordController,
+            enabled: !_submitting,
+            obscureText: true,
+            textInputAction: TextInputAction.done,
+            autofillHints: const [AutofillHints.password],
+            decoration: InputDecoration(
+              labelText: strings.passwordLabel,
+              hintText: strings.passwordHint,
+              prefixIcon: const Icon(Icons.lock_outline),
+              border: const OutlineInputBorder(),
+            ),
+            validator: (value) => _validatePassword(value, strings),
+            onFieldSubmitted: (_) {
+              if (!_submitting) _signInWithPassword();
+            },
+          ),
+          if (_error != null) ...[
+            const SizedBox(height: 16),
+            _MessageBox(
+              icon: Icons.error_outline,
+              message: _error!,
+              background: cs.errorContainer,
+              foreground: cs.onErrorContainer,
+            ),
+          ],
+          const SizedBox(height: 20),
+          FilledButton.icon(
+            key: const Key('login-password-submit'),
+            onPressed: _submitting ? null : _signInWithPassword,
+            icon: _submitting
+                ? const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.login_outlined),
+            label: Text(_submitting ? strings.signingIn : strings.signIn),
+          ),
+          const SizedBox(height: 12),
+          TextButton.icon(
+            key: const Key('login-mode-code'),
+            onPressed: _submitting ? null : () => _setMode(_LoginMode.code),
+            icon: const Icon(Icons.mail_outline, size: 18),
+            label: Text(strings.loginWithCode),
+          ),
+          Wrap(
+            alignment: WrapAlignment.center,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 4,
+            children: [
+              Text(
+                strings.noAccountYet,
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: cs.onSurfaceVariant,
+                ),
+              ),
+              TextButton(
+                key: const Key('login-mode-register'),
+                onPressed: _submitting
+                    ? null
+                    : () => _setMode(_LoginMode.register),
+                child: Text(strings.createAccount),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildRegisterForm(BuildContext context) {
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final strings = context.strings;
+
+    return Form(
+      key: _registerFormKey,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          ..._buildIntro(context, subtitle: strings.registerDetails),
+          TextFormField(
+            key: const Key('login-email-field'),
+            controller: _emailController,
+            enabled: !_submitting,
+            autofocus: true,
+            keyboardType: TextInputType.emailAddress,
+            textInputAction: TextInputAction.next,
+            autofillHints: const [AutofillHints.email],
+            decoration: InputDecoration(
+              labelText: strings.emailAddress,
+              hintText: strings.emailHint,
+              prefixIcon: const Icon(Icons.mail_outline),
+              border: const OutlineInputBorder(),
+            ),
+            validator: (value) => _validateEmail(value, strings),
+          ),
+          const SizedBox(height: 16),
+          TextFormField(
+            key: const Key('login-password-field'),
+            controller: _passwordController,
+            enabled: !_submitting,
+            obscureText: true,
+            textInputAction: TextInputAction.done,
+            autofillHints: const [AutofillHints.newPassword],
+            decoration: InputDecoration(
+              labelText: strings.passwordLabel,
+              hintText: strings.passwordHint,
+              prefixIcon: const Icon(Icons.lock_outline),
+              border: const OutlineInputBorder(),
+            ),
+            validator: (value) =>
+                _validatePassword(value, strings, requireLength: true),
+            onFieldSubmitted: (_) {
+              if (!_submitting) _register();
+            },
+          ),
+          if (_error != null) ...[
+            const SizedBox(height: 16),
+            _MessageBox(
+              icon: Icons.error_outline,
+              message: _error!,
+              background: cs.errorContainer,
+              foreground: cs.onErrorContainer,
+            ),
+          ],
+          const SizedBox(height: 20),
+          FilledButton.icon(
+            key: const Key('login-register-submit'),
+            onPressed: _submitting ? null : _register,
+            icon: _submitting
+                ? const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.person_add_alt_1_outlined),
+            label: Text(
+              _submitting ? strings.registering : strings.createAccount,
+            ),
+          ),
+          const SizedBox(height: 12),
+          TextButton.icon(
+            key: const Key('login-mode-code'),
+            onPressed: _submitting ? null : () => _setMode(_LoginMode.code),
+            icon: const Icon(Icons.arrow_back, size: 18),
+            label: Text(strings.backToSignIn),
+          ),
+        ],
+      ),
     );
   }
 }

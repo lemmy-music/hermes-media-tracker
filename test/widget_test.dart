@@ -12,7 +12,7 @@ import 'package:media_tracker/repositories/media_repository.dart';
 import 'package:media_tracker/screens/library_screen.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-/// In-memory auth provider — no Supabase backend required.
+/// In-memory auth provider — no PocketBase backend required.
 class _FakeAuth extends AuthProvider {
   _FakeAuth({AuthStatus status = AuthStatus.signedIn, String? email})
     : _status = status,
@@ -22,29 +22,38 @@ class _FakeAuth extends AuthProvider {
   AuthStatus _status;
   String? _email;
 
-  /// Returned by [sendMagicLink] instead of succeeding.
-  String? nextError;
+  /// Returned by [requestEmailCode] instead of succeeding.
+  String? nextRequestError;
 
   /// Returned by [verifyEmailCode] instead of signing in.
   String? nextVerifyError;
 
-  /// Returned by [verifyEmailLinkToken] instead of signing in.
-  String? nextLinkError;
+  /// Returned by [signInWithPassword] instead of signing in.
+  String? nextPasswordError;
+
+  /// Returned by [register] instead of signing in.
+  String? nextRegisterError;
 
   int sendCount = 0;
   int signOutCount = 0;
   int verifyCount = 0;
-  int linkVerifyCount = 0;
+  int passwordCount = 0;
+  int registerCount = 0;
 
-  /// Email of the most recent [sendMagicLink] call.
+  /// Email of the most recent [requestEmailCode] call.
   String? lastRequestedEmail;
 
   /// Arguments of the most recent [verifyEmailCode] call.
   String? lastVerifyEmail;
   String? lastVerifyCode;
 
-  /// Token of the most recent [verifyEmailLinkToken] call.
-  String? lastVerifyTokenHash;
+  /// Arguments of the most recent [signInWithPassword] call.
+  String? lastPasswordEmail;
+  String? lastPassword;
+
+  /// Arguments of the most recent [register] call.
+  String? lastRegisterEmail;
+  String? lastRegisterPassword;
 
   @override
   AuthStatus get status => _status;
@@ -53,13 +62,12 @@ class _FakeAuth extends AuthProvider {
   String? get email => _email;
 
   @override
-  Future<String?> sendMagicLink(String email) async {
+  Future<String?> requestEmailCode(String email) async {
     sendCount++;
-    final error = nextError;
+    final error = nextRequestError;
     if (error != null) return error;
-    // Requesting a link/code does NOT sign the user in — they still have to
-    // click the link or enter the code, which the SDK reports via
-    // onAuthStateChange.
+    // Requesting a code does NOT sign the user in — they still have to enter
+    // the 6-digit code.
     lastRequestedEmail = email;
     return null;
   }
@@ -74,7 +82,6 @@ class _FakeAuth extends AuthProvider {
     lastVerifyCode = code;
     final error = nextVerifyError;
     if (error != null) return error;
-    // A correct code establishes the session in this very context.
     _status = AuthStatus.signedIn;
     _email = email;
     notifyListeners();
@@ -82,14 +89,33 @@ class _FakeAuth extends AuthProvider {
   }
 
   @override
-  Future<String?> verifyEmailLinkToken({required String tokenHash}) async {
-    linkVerifyCount++;
-    lastVerifyTokenHash = tokenHash;
-    final error = nextLinkError;
+  Future<String?> signInWithPassword({
+    required String email,
+    required String password,
+  }) async {
+    passwordCount++;
+    lastPasswordEmail = email;
+    lastPassword = password;
+    final error = nextPasswordError;
     if (error != null) return error;
-    // Redeeming the token here establishes the session in this very context.
     _status = AuthStatus.signedIn;
-    _email = lastRequestedEmail ?? 'me@example.com';
+    _email = email;
+    notifyListeners();
+    return null;
+  }
+
+  @override
+  Future<String?> register({
+    required String email,
+    required String password,
+  }) async {
+    registerCount++;
+    lastRegisterEmail = email;
+    lastRegisterPassword = password;
+    final error = nextRegisterError;
+    if (error != null) return error;
+    _status = AuthStatus.signedIn;
+    _email = email;
     notifyListeners();
     return null;
   }
@@ -167,38 +193,34 @@ void main() {
     await _pumpApp(tester, auth: auth);
 
     expect(find.byType(CircularProgressIndicator), findsOneWidget);
-    expect(find.text('Send magic link'), findsNothing);
+    expect(find.text('Send code'), findsNothing);
 
     auth.setStatus(AuthStatus.signedOut);
     await tester.pump();
 
-    expect(find.text('Send magic link'), findsOneWidget);
+    expect(find.text('Send code'), findsOneWidget);
   });
 
-  testWidgets('signed out: shows the magic-link login screen', (
+  testWidgets('signed out: shows the email-code login screen', (
     WidgetTester tester,
   ) async {
     await _pumpApp(tester, auth: _FakeAuth(status: AuthStatus.signedOut));
 
     expect(find.text('Email address'), findsOneWidget);
-    expect(find.text('Send magic link'), findsOneWidget);
+    expect(find.text('Send code'), findsOneWidget);
     expect(find.text('Library'), findsNothing);
   });
 
-  testWidgets('reacts to an auth state change (magic-link redirect)', (
-    WidgetTester tester,
-  ) async {
+  testWidgets('reacts to an auth state change', (WidgetTester tester) async {
     final auth = _FakeAuth(status: AuthStatus.signedOut);
     await _pumpApp(tester, auth: auth);
-    expect(find.text('Send magic link'), findsOneWidget);
+    expect(find.text('Send code'), findsOneWidget);
 
-    // Simulates the SDK reporting the session after the user clicked the
-    // link in their inbox (`onAuthStateChange`).
     auth.setStatus(AuthStatus.signedIn);
     await tester.pump();
     await tester.pump(); // let the library fetch resolve
 
-    expect(find.text('Send magic link'), findsNothing);
+    expect(find.text('Send code'), findsNothing);
     expect(find.text('Your library is empty'), findsOneWidget);
   });
 
@@ -209,15 +231,21 @@ void main() {
     await _pumpApp(tester, auth: auth);
 
     // Invalid address → client-side validation, nothing sent.
-    await tester.enterText(find.byType(TextFormField), 'not-an-email');
-    await tester.tap(find.text('Send magic link'));
+    await tester.enterText(
+      find.byKey(const Key('login-email-field')),
+      'not-an-email',
+    );
+    await tester.tap(find.text('Send code'));
     await tester.pump();
     expect(find.text('Please enter a valid email address.'), findsOneWidget);
     expect(auth.sendCount, 0);
 
     // Valid address → confirmation view.
-    await tester.enterText(find.byType(TextFormField), 'daniel@example.com');
-    await tester.tap(find.text('Send magic link'));
+    await tester.enterText(
+      find.byKey(const Key('login-email-field')),
+      'daniel@example.com',
+    );
+    await tester.tap(find.text('Send code'));
     await tester.pump();
     await tester.pump();
 
@@ -231,11 +259,14 @@ void main() {
     WidgetTester tester,
   ) async {
     final auth = _FakeAuth(status: AuthStatus.signedOut)
-      ..nextError = 'Too many requests. Please wait a few minutes.';
+      ..nextRequestError = 'Too many requests. Please wait a few minutes.';
     await _pumpApp(tester, auth: auth);
 
-    await tester.enterText(find.byType(TextFormField), 'daniel@example.com');
-    await tester.tap(find.text('Send magic link'));
+    await tester.enterText(
+      find.byKey(const Key('login-email-field')),
+      'daniel@example.com',
+    );
+    await tester.tap(find.text('Send code'));
     await tester.pump();
     await tester.pump();
 
@@ -334,7 +365,7 @@ void main() {
 
     expect(auth.signOutCount, 1);
     // AuthGate swapped back to the login screen.
-    expect(find.text('Send magic link'), findsOneWidget);
+    expect(find.text('Send code'), findsOneWidget);
   });
 
   testWidgets('defaults to German when nothing is stored', (
@@ -359,9 +390,9 @@ void main() {
       settings: SettingsProvider(),
     );
 
-    expect(find.text('Anmelde-Link senden'), findsOneWidget);
+    expect(find.text('Code senden'), findsOneWidget);
     expect(find.text('E-Mail-Adresse'), findsOneWidget);
-    expect(find.text('Send magic link'), findsNothing);
+    expect(find.text('Send code'), findsNothing);
   });
 
   testWidgets('settings sheet toggles the language immediately', (
@@ -389,8 +420,11 @@ void main() {
 
   group('login: email code (OTP)', () {
     Future<void> sendEmail(WidgetTester tester, {String? label}) async {
-      await tester.enterText(find.byType(TextFormField), 'daniel@example.com');
-      await tester.tap(find.text(label ?? 'Send magic link'));
+      await tester.enterText(
+        find.byKey(const Key('login-email-field')),
+        'daniel@example.com',
+      );
+      await tester.tap(find.text(label ?? 'Send code'));
       await tester.pump();
       await tester.pump();
     }
@@ -409,9 +443,7 @@ void main() {
         find.byKey(const Key('login-code-field')),
       );
       expect(field.autofocus, isTrue);
-      // The field now accepts a pasted link too, so it uses the normal text
-      // keyboard instead of the numeric keypad.
-      expect(field.keyboardType, TextInputType.text);
+      expect(field.keyboardType, TextInputType.number);
       // The resend action starts in its cooldown against accidental spam.
       expect(find.text('Resend in 30s'), findsOneWidget);
     });
@@ -430,6 +462,25 @@ void main() {
       await tester.pump();
       expect(tester.widget<FilledButton>(signIn).onPressed, isNull);
       expect(auth.verifyCount, 0);
+    });
+
+    testWidgets('non-digits are filtered and the code is capped at 6 digits', (
+      WidgetTester tester,
+    ) async {
+      final auth = _FakeAuth(status: AuthStatus.signedOut);
+      await _pumpApp(tester, auth: auth);
+      await sendEmail(tester);
+
+      await tester.enterText(
+        find.byKey(const Key('login-code-field')),
+        '12ab3456789',
+      );
+      await tester.pump();
+
+      final field = tester.widget<TextField>(
+        find.byKey(const Key('login-code-field')),
+      );
+      expect(field.controller?.text, '123456');
     });
 
     testWidgets('a correct code signs the user in', (
@@ -510,118 +561,15 @@ void main() {
     testWidgets('shows the German code-step copy', (WidgetTester tester) async {
       final auth = _FakeAuth(status: AuthStatus.signedOut);
       await _pumpApp(tester, auth: auth, settings: SettingsProvider());
-      await sendEmail(tester, label: 'Anmelde-Link senden');
+      await sendEmail(tester, label: 'Code senden');
 
       expect(find.text('Anmelde-Code'), findsOneWidget);
       expect(find.text('Anmelden'), findsOneWidget);
       expect(find.text('Erneut senden in 30s'), findsOneWidget);
       expect(find.text('Sign in'), findsNothing);
     });
-  });
 
-  group('login: pasted magic link (iOS PWA workaround)', () {
-    Future<void> sendEmail(WidgetTester tester, {String? label}) async {
-      await tester.enterText(find.byType(TextFormField), 'daniel@example.com');
-      await tester.tap(find.text(label ?? 'Send magic link'));
-      await tester.pump();
-      await tester.pump();
-    }
-
-    const link =
-        'https://example.supabase.co/auth/v1/verify?token=abc123def456'
-        '&type=magiclink&redirect_to=https://app.example/';
-
-    testWidgets('pasting a magic link in the field signs the user in', (
-      WidgetTester tester,
-    ) async {
-      final auth = _FakeAuth(status: AuthStatus.signedOut);
-      await _pumpApp(tester, auth: auth);
-      await sendEmail(tester);
-
-      await tester.enterText(find.byKey(const Key('login-code-field')), link);
-      await tester.pump();
-
-      await tester.ensureVisible(find.byKey(const Key('login-sign-in')));
-      await tester.pump();
-      await tester.tap(find.byKey(const Key('login-sign-in')));
-      await tester.pump();
-      await tester.pump();
-
-      // The token was extracted from the URL and redeemed in this context.
-      expect(auth.linkVerifyCount, 1);
-      expect(auth.lastVerifyTokenHash, 'abc123def456');
-      // The code path was not taken.
-      expect(auth.verifyCount, 0);
-      // The AuthGate swapped to the app — the session exists in this context.
-      expect(find.text('Your library is empty'), findsOneWidget);
-    });
-
-    testWidgets('a whitespace-wrapped link is tolerated', (
-      WidgetTester tester,
-    ) async {
-      final auth = _FakeAuth(status: AuthStatus.signedOut);
-      await _pumpApp(tester, auth: auth);
-      await sendEmail(tester);
-
-      await tester.enterText(
-        find.byKey(const Key('login-code-field')),
-        '\n  $link  \n',
-      );
-      await tester.pump();
-      await tester.ensureVisible(find.byKey(const Key('login-sign-in')));
-      await tester.pump();
-      await tester.tap(find.byKey(const Key('login-sign-in')));
-      await tester.pump();
-      await tester.pump();
-
-      expect(auth.linkVerifyCount, 1);
-      expect(auth.lastVerifyTokenHash, 'abc123def456');
-    });
-
-    testWidgets('a used / expired link shows a localized inline error', (
-      WidgetTester tester,
-    ) async {
-      const message =
-          'The sign-in link has expired or was already used. '
-          'Please request a new email.';
-      final auth = _FakeAuth(status: AuthStatus.signedOut)
-        ..nextLinkError = message;
-      await _pumpApp(tester, auth: auth);
-      await sendEmail(tester);
-
-      await tester.enterText(find.byKey(const Key('login-code-field')), link);
-      await tester.pump();
-      await tester.ensureVisible(find.byKey(const Key('login-sign-in')));
-      await tester.pump();
-      await tester.tap(find.byKey(const Key('login-sign-in')));
-      await tester.pump();
-      await tester.pump();
-
-      expect(find.text(message), findsOneWidget);
-      // Still on the confirmation view — no sign-in.
-      expect(find.text('Check your inbox'), findsOneWidget);
-      expect(find.text('Your library is empty'), findsNothing);
-    });
-
-    testWidgets('a non-link, non-code input keeps "Sign in" disabled', (
-      WidgetTester tester,
-    ) async {
-      final auth = _FakeAuth(status: AuthStatus.signedOut);
-      await _pumpApp(tester, auth: auth);
-      await sendEmail(tester);
-
-      await tester.enterText(
-        find.byKey(const Key('login-code-field')),
-        '12ab34',
-      );
-      await tester.pump();
-
-      final signIn = find.byKey(const Key('login-sign-in'));
-      expect(tester.widget<FilledButton>(signIn).onPressed, isNull);
-      expect(auth.linkVerifyCount, 0);
-    });
-
-    testWidgets('the iPhone copy-and-paste hint is shown (English)', (
+    testWidgets('the code step shows the expiry note and a way back', (
       WidgetTester tester,
     ) async {
       final auth = _FakeAuth(status: AuthStatus.signedOut);
@@ -629,46 +577,244 @@ void main() {
       await sendEmail(tester);
 
       const en = AppStrings(AppLanguage.en);
-      expect(find.text(en.linkOrCodeHint), findsOneWidget);
-      expect(find.text(en.pasteLinkHint), findsOneWidget);
-      expect(find.textContaining('iPhone'), findsOneWidget);
-    });
+      expect(find.text(en.codeExpiryNote), findsOneWidget);
+      expect(find.text(en.codeInputHint), findsOneWidget);
 
-    testWidgets('the iPhone copy-and-paste hint is shown (German)', (
+      await tester.ensureVisible(find.text(en.useDifferentEmail));
+      await tester.pump();
+      await tester.tap(find.text(en.useDifferentEmail));
+      await tester.pump();
+
+      expect(find.text('Send code'), findsOneWidget);
+      expect(find.text('Check your inbox'), findsNothing);
+    });
+  });
+
+  group('login: password fallback', () {
+    Future<void> openPasswordMode(WidgetTester tester) async {
+      await tester.tap(find.byKey(const Key('login-mode-password')));
+      await tester.pump();
+    }
+
+    testWidgets('switches to the password form and back to the code form', (
       WidgetTester tester,
     ) async {
-      final auth = _FakeAuth(status: AuthStatus.signedOut);
-      await _pumpApp(tester, auth: auth, settings: SettingsProvider());
-      await sendEmail(tester, label: 'Anmelde-Link senden');
+      await _pumpApp(tester, auth: _FakeAuth(status: AuthStatus.signedOut));
+      expect(find.byKey(const Key('login-email-field')), findsOneWidget);
 
-      const de = AppStrings(AppLanguage.de);
-      expect(find.text(de.linkOrCodeHint), findsOneWidget);
-      expect(find.text(de.pasteLinkHint), findsOneWidget);
-      expect(find.textContaining('Kopieren'), findsOneWidget);
+      await openPasswordMode(tester);
+      expect(find.byKey(const Key('login-password-field')), findsOneWidget);
+      expect(find.text('Sign in'), findsWidgets);
+
+      await tester.tap(find.byKey(const Key('login-mode-code')));
+      await tester.pump();
+      expect(find.byKey(const Key('login-password-field')), findsNothing);
+      expect(find.text('Send code'), findsOneWidget);
     });
 
-    testWidgets('the numeric code path still works unchanged', (
+    testWidgets('validates the password field before calling the provider', (
       WidgetTester tester,
     ) async {
       final auth = _FakeAuth(status: AuthStatus.signedOut);
       await _pumpApp(tester, auth: auth);
-      await sendEmail(tester);
+      await openPasswordMode(tester);
 
       await tester.enterText(
-        find.byKey(const Key('login-code-field')),
-        '654321',
+        find.byKey(const Key('login-email-field')),
+        'daniel@example.com',
+      );
+      await tester.tap(find.byKey(const Key('login-password-submit')));
+      await tester.pump();
+
+      expect(find.text('Please enter your password.'), findsOneWidget);
+      expect(auth.passwordCount, 0);
+    });
+
+    testWidgets('a correct password signs the user in', (
+      WidgetTester tester,
+    ) async {
+      final auth = _FakeAuth(status: AuthStatus.signedOut);
+      await _pumpApp(tester, auth: auth);
+      await openPasswordMode(tester);
+
+      await tester.enterText(
+        find.byKey(const Key('login-email-field')),
+        'daniel@example.com',
+      );
+      await tester.enterText(
+        find.byKey(const Key('login-password-field')),
+        'secret-password',
+      );
+      await tester.ensureVisible(
+        find.byKey(const Key('login-password-submit')),
       );
       await tester.pump();
-      await tester.ensureVisible(find.byKey(const Key('login-sign-in')));
-      await tester.pump();
-      await tester.tap(find.byKey(const Key('login-sign-in')));
+      await tester.tap(find.byKey(const Key('login-password-submit')));
       await tester.pump();
       await tester.pump();
 
-      expect(auth.verifyCount, 1);
-      expect(auth.lastVerifyCode, '654321');
-      expect(auth.linkVerifyCount, 0);
+      expect(auth.passwordCount, 1);
+      expect(auth.lastPasswordEmail, 'daniel@example.com');
+      expect(auth.lastPassword, 'secret-password');
       expect(find.text('Your library is empty'), findsOneWidget);
+    });
+
+    testWidgets('surfaces a wrong-credentials error inline', (
+      WidgetTester tester,
+    ) async {
+      const message = 'Incorrect email or password.';
+      final auth = _FakeAuth(status: AuthStatus.signedOut)
+        ..nextPasswordError = message;
+      await _pumpApp(tester, auth: auth);
+      await openPasswordMode(tester);
+
+      await tester.enterText(
+        find.byKey(const Key('login-email-field')),
+        'daniel@example.com',
+      );
+      await tester.enterText(
+        find.byKey(const Key('login-password-field')),
+        'wrong-password',
+      );
+      await tester.ensureVisible(
+        find.byKey(const Key('login-password-submit')),
+      );
+      await tester.pump();
+      await tester.tap(find.byKey(const Key('login-password-submit')));
+      await tester.pump();
+      await tester.pump();
+
+      expect(find.text(message), findsOneWidget);
+      expect(find.text('Your library is empty'), findsNothing);
+    });
+  });
+
+  group('login: registration', () {
+    Future<void> openRegisterMode(WidgetTester tester) async {
+      await tester.tap(find.byKey(const Key('login-mode-register')));
+      await tester.pump();
+    }
+
+    testWidgets('rejects a password shorter than 8 characters', (
+      WidgetTester tester,
+    ) async {
+      final auth = _FakeAuth(status: AuthStatus.signedOut);
+      await _pumpApp(tester, auth: auth);
+      await openRegisterMode(tester);
+
+      await tester.enterText(
+        find.byKey(const Key('login-email-field')),
+        'new@example.com',
+      );
+      await tester.enterText(
+        find.byKey(const Key('login-password-field')),
+        'short',
+      );
+      await tester.ensureVisible(
+        find.byKey(const Key('login-register-submit')),
+      );
+      await tester.pump();
+      await tester.tap(find.byKey(const Key('login-register-submit')));
+      await tester.pump();
+
+      expect(
+        find.text('The password must be at least 8 characters long.'),
+        findsOneWidget,
+      );
+      expect(auth.registerCount, 0);
+    });
+
+    testWidgets('creates the account and signs in', (
+      WidgetTester tester,
+    ) async {
+      final auth = _FakeAuth(status: AuthStatus.signedOut);
+      await _pumpApp(tester, auth: auth);
+      await openRegisterMode(tester);
+
+      expect(find.text('Create account'), findsWidgets);
+
+      await tester.enterText(
+        find.byKey(const Key('login-email-field')),
+        'new@example.com',
+      );
+      await tester.enterText(
+        find.byKey(const Key('login-password-field')),
+        'long-enough-password',
+      );
+      await tester.ensureVisible(
+        find.byKey(const Key('login-register-submit')),
+      );
+      await tester.pump();
+      await tester.tap(find.byKey(const Key('login-register-submit')));
+      await tester.pump();
+      await tester.pump();
+
+      expect(auth.registerCount, 1);
+      expect(auth.lastRegisterEmail, 'new@example.com');
+      expect(auth.lastRegisterPassword, 'long-enough-password');
+      expect(find.text('Your library is empty'), findsOneWidget);
+    });
+
+    testWidgets('surfaces a provider error (email already in use)', (
+      WidgetTester tester,
+    ) async {
+      const message =
+          'An account with this email address already exists. '
+          'Please sign in instead.';
+      final auth = _FakeAuth(status: AuthStatus.signedOut)
+        ..nextRegisterError = message;
+      await _pumpApp(tester, auth: auth);
+      await openRegisterMode(tester);
+
+      await tester.enterText(
+        find.byKey(const Key('login-email-field')),
+        'daniel@example.com',
+      );
+      await tester.enterText(
+        find.byKey(const Key('login-password-field')),
+        'long-enough-password',
+      );
+      await tester.ensureVisible(
+        find.byKey(const Key('login-register-submit')),
+      );
+      await tester.pump();
+      await tester.tap(find.byKey(const Key('login-register-submit')));
+      await tester.pump();
+      await tester.pump();
+
+      expect(find.text(message), findsOneWidget);
+      expect(find.text('Your library is empty'), findsNothing);
+    });
+
+    testWidgets('"Back to sign in" returns to the code form', (
+      WidgetTester tester,
+    ) async {
+      await _pumpApp(tester, auth: _FakeAuth(status: AuthStatus.signedOut));
+      await openRegisterMode(tester);
+
+      await tester.ensureVisible(find.byKey(const Key('login-mode-code')));
+      await tester.pump();
+      await tester.tap(find.byKey(const Key('login-mode-code')));
+      await tester.pump();
+
+      expect(find.text('Send code'), findsOneWidget);
+      expect(find.byKey(const Key('login-register-submit')), findsNothing);
+    });
+
+    testWidgets('shows the German registration copy', (
+      WidgetTester tester,
+    ) async {
+      await _pumpApp(
+        tester,
+        auth: _FakeAuth(status: AuthStatus.signedOut),
+        settings: SettingsProvider(),
+      );
+      await tester.tap(find.byKey(const Key('login-mode-register')));
+      await tester.pump();
+
+      expect(find.text('Konto erstellen'), findsWidgets);
+      expect(find.text('Zurück zur Anmeldung'), findsOneWidget);
+      expect(find.text('Create account'), findsNothing);
     });
   });
 }

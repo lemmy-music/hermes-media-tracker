@@ -78,7 +78,7 @@ class _SettingsSheet extends StatelessWidget {
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
               ),
-              subtitle: Text(strings.signedInWithMagicLink),
+              subtitle: Text(strings.signedInWithEmail),
             ),
             const Divider(height: 1),
             SwitchListTile(

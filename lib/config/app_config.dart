@@ -1,28 +1,41 @@
-import 'package:flutter/foundation.dart';
-
 /// Compile-time configuration for the app.
 ///
-/// Both values below are **public by design** — they ship inside the compiled
+/// All values below are **public by design** — they ship inside the compiled
 /// web bundle. The Supabase *publishable* key only grants what Row Level
 /// Security explicitly allows (here: nothing, until the user is signed in).
 /// **Never** put an `sb_secret_...` / service-role key here.
 ///
-/// Override at build time, e.g. for a staging project:
+/// Override at build time, e.g. for a staging backend:
 /// ```
 /// flutter build web \
-///   --dart-define=SUPABASE_URL=https://xxx.supabase.co \
-///   --dart-define=SUPABASE_ANON_KEY=sb_publishable_xxx
+///   --dart-define=POCKETBASE_URL=https://pb.example.com
 /// ```
 class AppConfig {
   const AppConfig._();
 
+  /// PocketBase backend URL (auth in Phase A, data in Phase B).
+  ///
+  /// Override at build time with `--dart-define=POCKETBASE_URL=...` (e.g. the
+  /// LAN address `http://192.168.2.10:8090`).
+  static const String pocketbaseUrl = String.fromEnvironment(
+    'POCKETBASE_URL',
+    defaultValue: 'https://backend.lemmy.homes',
+  );
+
   /// Supabase project URL.
+  ///
+  /// Still needed while the data layer (`MediaRepository`) runs on Supabase —
+  /// removed once the migration to PocketBase is complete (Phase B). Use
+  /// `--dart-define=SUPABASE_URL=...` to point at a staging project.
   static const String supabaseUrl = String.fromEnvironment(
     'SUPABASE_URL',
     defaultValue: 'https://vqpkejsxfvaovhdomllw.supabase.co',
   );
 
   /// Supabase publishable (a.k.a. legacy "anon") key.
+  ///
+  /// Because the earlier auth flow ran on Supabase, it was created with the
+  /// URL above. Removed together with [supabaseUrl] in Phase B.
   static const String supabaseAnonKey = String.fromEnvironment(
     'SUPABASE_ANON_KEY',
     defaultValue: 'sb_publishable_p9YcGjG1CJOxSI_YejdsaQ_xQU8E8je',
@@ -48,21 +61,4 @@ class AppConfig {
 
   /// Base URL for TMDB images (append a size + `poster_path`).
   static const String tmdbImageBase = 'https://image.tmdb.org/t/p';
-
-  /// Where Supabase should send the browser after a magic-link click.
-  ///
-  /// Defaults to the current origin + path, which is correct both on GitHub
-  /// Pages (`https://lemmy-music.github.io/hermes-media-tracker/`) and for
-  /// local development (`http://localhost:<port>/`). Any auth query/fragment
-  /// parameters present in the current URL are stripped on purpose.
-  ///
-  /// The resulting URL must be listed under *Authentication → URL
-  /// Configuration → Redirect URLs* in the Supabase dashboard.
-  static String? get authRedirectUrl {
-    const override = String.fromEnvironment('AUTH_REDIRECT_URL');
-    if (override.isNotEmpty) return override;
-    if (!kIsWeb) return null;
-    final base = Uri.base;
-    return '${base.origin}${base.path}';
-  }
 }
