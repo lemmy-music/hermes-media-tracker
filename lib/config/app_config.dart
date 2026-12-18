@@ -36,6 +36,15 @@ class AppConfig {
   /// Whether a TMDB token was provided at build time.
   static bool get hasTmdbToken => tmdbToken.isNotEmpty;
 
+  /// User-visible app version shown in the settings footer.
+  ///
+  /// Bump when shipping; the web build carries no git metadata. Overridable at
+  /// build time with `--dart-define=APP_VERSION=...`.
+  static const String appVersion = String.fromEnvironment(
+    'APP_VERSION',
+    defaultValue: '2.0',
+  );
+
   /// Base URL of the TMDB v3 REST API.
   static const String tmdbApiBase = 'https://api.themoviedb.org/3';
 

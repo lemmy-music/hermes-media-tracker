@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../config/app_config.dart';
 import '../l10n/app_language.dart';
 import '../l10n/app_strings.dart';
 import '../models/import_error.dart';
@@ -146,6 +147,17 @@ class _SettingsSheet extends StatelessWidget {
                 style: Theme.of(
                   context,
                 ).textTheme.bodySmall?.copyWith(color: cs.onSurfaceVariant),
+                textAlign: TextAlign.center,
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: Text(
+                'Version ${AppConfig.appVersion}',
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                  color: cs.onSurfaceVariant.withValues(alpha: 0.6),
+                  fontSize: 11,
+                ),
                 textAlign: TextAlign.center,
               ),
             ),
