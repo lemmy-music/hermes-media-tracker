@@ -321,8 +321,9 @@ class DataPortService {
       fileName: filename,
       bytes: bytes,
       mimeType: 'application/json',
-      type: FileType.custom,
-      allowedExtensions: const <String>['json'],
+      darwinOptions: const DarwinOptions(saveExtensions: ['json']),
+      windowsOptions: const WindowsOptions(saveExtensions: ['json']),
+      linuxOptions: const LinuxOptions(saveExtensions: ['json']),
     );
     return uri != null;
   }
